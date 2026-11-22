@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ClearGent</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="app">
+
+  <header>
+    <div class="brand">
+      <div class="brand-mark">
+        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"
+             stroke-linecap="round" stroke-linejoin="round">
+          <path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6l7-3z"/>
+          <path d="M9 12l2 2 4-4"/>
+        </svg>
+      </div>
+      <div class="brand-text">
+        <div class="brand-title">ClearGent</div>
+        <div class="brand-status" id="status">准备就绪</div>
+      </div>
+    </div>
+
+    <div class="mode-tabs" id="mode-tabs">
+      <button data-mode="orphan" class="on">残留</button>
+      <button data-mode="junk">缓存</button>
+      <button data-mode="uninstall">卸载</button>
+      <button data-mode="usage">记录</button>
+    </div>
+
+    <div class="progress" id="progress"><i></i></div>
+    <div class="spacer"></div>
+    <div class="summary" id="summary"></div>
+    <input type="search" id="search" placeholder="搜索名称或类型" autocomplete="off">
+    <button id="rescan">重新扫描</button>
+  </header>
+
+  <div class="banner" id="banner"></div>
+
+  <div class="body">
+    <aside>
+      <div class="group" id="risk-group">
+        <div class="group-title">风险等级</div>
+        <div id="risk-filters"></div>
+      </div>
+      <div class="group" id="loc-group">
+        <div class="group-title">位置</div>
+        <div id="loc-filters"></div>
+      </div>
+      <div class="group">
+        <div class="group-title">说明</div>
+        <div class="note" id="note-text">
+          只列出在系统中找不到对应应用的数据。<br><br>
+          所有删除都进废纸篓，可随时恢复。<br><br>
+          系统组件一律不列出。
+        </div>
+      </div>
+      <div class="group">
+        <div class="group-title">工具</div>
+        <div class="tool-card" id="trash-card">
+          <div class="tool-main">
+            <div class="tool-name">废纸篓</div>
+            <div class="tool-sub" id="trash-sub">读取中…</div>
+          </div>
+          <button class="mini" id="empty-trash">清空</button>
+        </div>
+        <div class="tool-card" id="whitelist-card">
+          <div class="tool-main">
+            <div class="tool-name">白名单</div>
+            <div class="tool-sub" id="wl-sub">0 项</div>
+          </div>
+          <button class="mini" id="open-whitelist">管理</button>
+        </div>
+        <div class="tool-card" id="history-card">
+          <div class="tool-main">
+            <div class="tool-name">清理记录</div>
+            <div class="tool-sub">可撤销最近一次清理</div>
+          </div>
+          <button class="mini" id="open-history">查看</button>
+        </div>
+      </div>
+    </aside>
+
+    <main>
+      <div class="list-head">
+        <span style="width:15px"></span>
+        <span class="col-name">名称</span>
+        <span class="col-size">大小</span>
+        <span class="col-risk">风险</span>
+      </div>
+      <div class="list" id="list"></div>
+      <div class="empty" id="empty" style="display:none">
+        <div class="big">◍</div>
+        <div class="t1" id="empty-t1">没有发现残留</div>
+        <div class="t2" id="empty-t2">系统很干净，或者可以重新扫描一次</div>
+      </div>
+
+      <div class="detail" id="detail"></div>
+    </main>
+  </div>
+
+  <footer>
+    <button class="ghost" id="select-all">全选可清理项</button>
+    <button class="ghost" id="undo-last" style="display:none">撤销上次清理</button>
+    <div class="sel-info" id="sel-info"></div>
+    <div class="result-msg" id="result-msg"></div>
+    <div class="spacer"></div>
+    <button class="danger" id="trash-btn" disabled>移到废纸篓</button>
+  </footer>
+
+</div>
+<div class="modal" id="modal">
+  <div class="modal-card" role="dialog" aria-modal="true">
+    <div class="modal-title" id="modal-title">确认</div>
+    <div class="modal-body" id="modal-body"></div>
+    <div class="modal-actions">
+      <button class="ghost" id="modal-cancel">取消</button>
+      <button class="danger" id="modal-ok">确定</button>
+    </div>
+  </div>
+</div>
+<script src="bridge.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,2072 @@
+// ClearGent 原生外壳
+//
+// 单进程：NSWindow + WKWebView，界面资源通过自定义 cleargent:// 协议从包内读取，
+// 不再启动 HTTP 服务，也不再需要 bash 启动器。
+// 扫描交给一次性的 python 子进程，进度写入状态文件，由本进程轮询。
+
+#import <Cocoa/Cocoa.h>
+#import <WebKit/WebKit.h>
+#import <CoreServices/CoreServices.h>
+#import <QuartzCore/QuartzCore.h>
+// 由 LaunchAgent 以 --background 启动：不显示主窗口、不占 Dock，只保留菜单栏入口
+static BOOL gBackgroundMode = NO;
+static NSString *const kShowWindowNotification = @"com.wilkins.cleargent.showWindow";
+
+// 本应用自己的数据目录：扫描缓存、白名单、清理记录都放这里
+static NSString *AppSupportDir(void) {
+    NSString *dir = [NSHomeDirectory()
+        stringByAppendingPathComponent:@"Library/Application Support/ClearGent"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir
+  withIntermediateDirectories:YES
+                   attributes:nil
+                        error:NULL];
+
+    // 从旧名 AgentClear 迁移一次：扫描缓存、白名单、清理记录都保留
+    static BOOL migrated = NO;
+    if (!migrated) {
+        migrated = YES;
+        NSString *legacy = [NSHomeDirectory()
+            stringByAppendingPathComponent:@"Library/Application Support/AgentClear"];
+        if ([fm fileExistsAtPath:legacy]) {
+            for (NSString *name in [fm contentsOfDirectoryAtPath:legacy error:NULL]) {
+                NSString *src = [legacy stringByAppendingPathComponent:name];
+                NSString *dst = [dir stringByAppendingPathComponent:name];
+                if (![fm fileExistsAtPath:dst]) {
+                    [fm moveItemAtPath:src toPath:dst error:NULL];
+                }
+            }
+            if ([fm contentsOfDirectoryAtPath:legacy error:NULL].count == 0) {
+                [fm removeItemAtPath:legacy error:NULL];
+            }
+        }
+    }
+    return dir;
+}
+
+// 扫描结果缓存：避免每次打开主界面都重新扫描受 TCC 保护的目录
+static NSString *ScanCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-scan.json"];
+}
+
+static NSString *JunkCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-junk-scan.json"];
+}
+
+static NSString *UninstallCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-uninstall-scan.json"];
+}
+
+static NSString *UsageCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-usage-scan.json"];
+}
+
+static NSString *WhitelistPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"whitelist.json"];
+}
+
+static NSString *TrashLogPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"trash-log.json"];
+}
+
+static NSString *MimeForPath(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"html"] || [ext isEqualToString:@"htm"]) return @"text/html";
+    if ([ext isEqualToString:@"css"]) return @"text/css";
+    if ([ext isEqualToString:@"js"]) return @"text/javascript";
+    if ([ext isEqualToString:@"svg"]) return @"image/svg+xml";
+    if ([ext isEqualToString:@"png"]) return @"image/png";
+    if ([ext isEqualToString:@"json"]) return @"application/json";
+    return @"application/octet-stream";
+}
+
+@interface AppController : NSObject <NSApplicationDelegate, WKScriptMessageHandler,
+                                     WKURLSchemeHandler, WKUIDelegate, NSMenuDelegate>
+@property (nonatomic, strong) NSWindow *window;
+@property (nonatomic, strong) WKWebView *web;
+@property (nonatomic, strong) NSMutableDictionary *state;
+@property (nonatomic, strong) NSMutableDictionary *orphanState;
+@property (nonatomic, strong) NSMutableDictionary *junkState;
+@property (nonatomic, strong) NSMutableDictionary *uninstallState;
+@property (nonatomic, strong) NSMutableDictionary *usageState;
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *iconCache;
+@property (nonatomic, copy) NSString *mode;          // 当前界面模式：orphan / junk / uninstall
+@property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式
+@property (nonatomic, strong) NSTask *scanTask;
+@property (nonatomic, strong) NSTimer *pollTimer;
+@property (nonatomic, strong) NSTimer *pendingTimer;
+@property (nonatomic, strong) NSTimer *menuRefreshTimer;   // 菜单栏缓存总量的定时刷新
+@property (nonatomic, copy) NSString *statePath;
+@property (nonatomic, copy) NSString *webDir;
+@property (nonatomic, copy) NSString *scanScript;
+// 应用运行期间自己盯着 ~/.Trash，不依赖 LaunchAgent
+@property (nonatomic, assign) FSEventStreamRef trashStream;
+@property (nonatomic, strong) NSMutableArray<NSString *> *liveEvents;
+@property (nonatomic, strong) NSTimer *liveDebounce;
+@property (nonatomic, copy) NSString *lastNotifiedPath;
+@property (nonatomic, assign) NSTimeInterval lastNotifiedAt;
+// 废纸篓状态跟踪
+@property (nonatomic, strong) NSMutableSet<NSString *> *trashItems;
+@property (nonatomic, strong) NSTimer *trashSweepTimer;
+@property (nonatomic, assign) NSInteger lastKnownCount;
+@property (nonatomic, assign) unsigned long long lastKnownSize;
+@property (nonatomic, assign) BOOL trashCountExact;   // 能否真正列目录（需完全磁盘访问权限）
+@property (nonatomic, assign) NSTimeInterval launchedAt;
+@property (nonatomic, strong) NSStatusItem *statusItem;   // 菜单栏：缓存总量 + 一键清理
+@property (nonatomic, copy) NSMenuItem *cleanHeader;      // 菜单栏里的总量文字
+@property (nonatomic, strong) NSMenuItem *quickCleanItem;
+@property (nonatomic, assign) BOOL initialScanStarted;
+// 左上角废纸篓悬浮窗
+@property (nonatomic, strong) NSPanel *trashWidget;
+@property (nonatomic, strong) NSTextField *widgetSub;
+@property (nonatomic, assign) BOOL widgetDismissed;   // 手动关掉后先不弹，废纸篓内容变化再出现
+- (void)maybeInitialScan;
+- (void)showMainWindow;
+- (void)setupStatusItem;
+- (void)updateStatusItem;
+- (void)startMenuRefreshTimer;
+- (void)silentlyRefreshJunkIfStale;
+- (void)menuQuickClean:(id)sender;
+- (void)menuRescanJunk:(id)sender;
+- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
+- (void)startScan:(NSNumber *)ident mode:(NSString *)mode;
+- (void)saveScanCache;
+- (void)saveScanCacheForMode:(NSString *)mode;
+- (NSMutableDictionary *)defaultStateForMode:(NSString *)mode;
+- (NSMutableDictionary *)stateForMode:(NSString *)mode;
+- (NSMutableDictionary *)loadStateAtPath:(NSString *)path mode:(NSString *)mode;
+- (void)switchMode:(NSString *)mode;
+- (void)handleUninstall:(NSDictionary *)payload ident:(NSNumber *)ident;
+- (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident;
+- (void)quitApplicationWithBundleId:(NSString *)bundleId;
+- (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
+- (NSString *)cachePathForMode:(NSString *)mode;
+- (NSArray *)whitelist;
+- (void)writeWhitelist:(NSArray *)list;
+- (NSArray *)readTrashLog;
+- (void)writeTrashLog:(NSArray *)log;
+- (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
+- (void)handleTrashInfo:(NSNumber *)ident;
+- (void)handleEmptyTrash:(NSNumber *)ident;
+- (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
+- (void)handleHistory:(NSNumber *)ident;
+- (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
+- (BOOL)isStartupReplay;
+- (void)noteTrashPaths:(NSArray *)paths;
+- (void)notifyTrashed:(NSDictionary *)payload;
+- (void)startTrashSweep;
+- (void)refreshTrashState;
+- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
+- (void)emptyTrash:(id)sender;
+- (BOOL)emptyTrashDirectly;
+- (void)afterEmptyTrash;
+- (void)setupTrashWidget;
+- (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size;
+- (void)widgetEmptyTrash:(id)sender;
+- (void)hideTrashWidget:(id)sender;
+@end
+
+/* ---------------- 废纸篓监控 ---------------- */
+
+// 监控进程与主界面之间的交接文件
+static NSString *PendingPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"pending.json"];
+}
+
+// --trash-changed 模式：用 FSEvents 回放刚发生的事件拿到精确路径
+// （~/.Trash 不允许枚举，只能靠事件流拿路径，再直接读该路径）
+static NSMutableArray<NSString *> *gTrashEvents = nil;
+
+static void TrashEventCallback(ConstFSEventStreamRef stream, void *info, size_t count,
+                               void *paths, const FSEventStreamEventFlags flags[],
+                               const FSEventStreamEventId ids[]) {
+    for (id path in (__bridge NSArray *)paths) {
+        if ([path isKindOfClass:[NSString class]]) [gTrashEvents addObject:path];
+    }
+}
+
+static void HandleTrashChanged(void) {
+    gTrashEvents = [NSMutableArray array];
+    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+
+    FSEventStreamRef stream = FSEventStreamCreate(NULL, TrashEventCallback, NULL,
+        (__bridge CFArrayRef)@[trash],
+        FSEventsGetCurrentEventId() - 2000,   // 回放最近若干事件
+        0.05,
+        kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer |
+        kFSEventStreamCreateFlagUseCFTypes);
+    if (!stream) return;
+
+    FSEventStreamSetDispatchQueue(stream, dispatch_get_main_queue());
+    if (!FSEventStreamStart(stream)) {
+        FSEventStreamRelease(stream);
+        return;
+    }
+    [[NSRunLoop currentRunLoop] runUntilDate:[NSDate dateWithTimeIntervalSinceNow:1.0]];
+    FSEventStreamStop(stream);
+    FSEventStreamInvalidate(stream);
+    FSEventStreamRelease(stream);
+
+    // 事件按时间顺序返回，取最后一个符合条件的 .app
+    NSString *candidate = nil;
+    for (NSString *path in gTrashEvents) {
+        NSString *name = path.lastPathComponent;
+        if (![name.lowercaseString hasSuffix:@".app"]) continue;
+        if ([name.lowercaseString containsString:@"agentclear"]) continue;
+        if ([name.lowercaseString containsString:@"cleargent"]) continue;
+        if ([name.lowercaseString containsString:@"orphansweep"]) continue;
+        candidate = path;
+    }
+    if (!candidate) return;
+
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [candidate stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *display = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"]
+                        ?: [candidate.lastPathComponent stringByDeletingPathExtension];
+    NSString *bundleId = info[@"CFBundleIdentifier"] ?: @"";
+
+    NSDictionary *payload = @{
+        @"name": display,
+        @"bundleId": bundleId,
+        @"path": candidate,
+        @"ts": @([[NSDate date] timeIntervalSince1970]),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    [data writeToFile:PendingPath() atomically:YES];
+
+    // 事件已落盘，后台常驻实例会自己读到；不再把主界面叫到前台
+}
+
+/* ---------------- 悬浮窗按钮：悬停 / 按压 / 回弹 / 涟漪 ---------------- */
+
+@interface ACFeedbackButton : NSButton
+@property (nonatomic, strong) NSTrackingArea *feedbackArea;
+@property (nonatomic, assign) BOOL hovering;
+@end
+
+@implementation ACFeedbackButton
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (self.feedbackArea) [self removeTrackingArea:self.feedbackArea];
+    self.feedbackArea = [[NSTrackingArea alloc]
+        initWithRect:self.bounds
+             options:(NSTrackingMouseEnteredAndExited | NSTrackingActiveAlways |
+                      NSTrackingInVisibleRect)
+               owner:self
+            userInfo:nil];
+    [self addTrackingArea:self.feedbackArea];
+}
+
+// 用 Core Animation 改 scale，不触发 AppKit 重排，动效更顺
+- (void)animateScaleTo:(CGFloat)scale spring:(BOOL)spring {
+    if (!self.layer) return;
+    CGFloat current = 1.0;
+    CALayer *shown = self.layer.presentationLayer;
+    if (shown) current = [[shown valueForKeyPath:@"transform.scale"] doubleValue];
+
+    CABasicAnimation *anim;
+    if (spring) {
+        CASpringAnimation *s = [CASpringAnimation animationWithKeyPath:@"transform.scale"];
+        s.mass = 1.0;
+        s.stiffness = 340;
+        s.damping = 17;
+        s.initialVelocity = 0;
+        s.duration = s.settlingDuration;
+        anim = s;
+    } else {
+        anim = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+        anim.duration = 0.12;
+        anim.timingFunction = [CAMediaTimingFunction functionWithName:
+                                kCAMediaTimingFunctionEaseOut];
+    }
+    anim.fromValue = @(current);
+    anim.toValue = @(scale);
+    [self.layer addAnimation:anim forKey:@"feedback.scale"];
+    self.layer.transform = CATransform3DMakeScale(scale, scale, 1);
+}
+
+- (void)playRipple {
+    if (!self.layer) return;
+    CGFloat side = MAX(self.bounds.size.width, self.bounds.size.height) * 0.6;
+    CAShapeLayer *ring = [CAShapeLayer layer];
+    ring.frame = CGRectMake((self.bounds.size.width - side) / 2.0,
+                            (self.bounds.size.height - side) / 2.0, side, side);
+    ring.path = CGPathCreateWithEllipseInRect(ring.bounds, NULL);
+    ring.fillColor = [NSColor colorWithWhite:1.0 alpha:0.35].CGColor;
+    ring.opacity = 0;
+    [self.layer addSublayer:ring];
+
+    CABasicAnimation *scale = [CABasicAnimation animationWithKeyPath:@"transform.scale"];
+    scale.fromValue = @(0.4);
+    scale.toValue = @(2.4);
+    CABasicAnimation *fade = [CABasicAnimation animationWithKeyPath:@"opacity"];
+    fade.fromValue = @(0.5);
+    fade.toValue = @(0.0);
+    CAAnimationGroup *group = [CAAnimationGroup animation];
+    group.animations = @[scale, fade];
+    group.duration = 0.45;
+    group.timingFunction = [CAMediaTimingFunction functionWithName:
+                            kCAMediaTimingFunctionEaseOut];
+    [ring addAnimation:group forKey:@"ripple"];
+
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.45 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{ [ring removeFromSuperlayer]; });
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    self.hovering = YES;
+    [[NSCursor pointingHandCursor] set];
+    [self animateScaleTo:1.04 spring:NO];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    self.hovering = NO;
+    [self animateScaleTo:1.0 spring:NO];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    [self animateScaleTo:0.94 spring:NO];
+    [self playRipple];
+    [super mouseDown:event];
+    [self animateScaleTo:self.hovering ? 1.04 : 1.0 spring:YES];
+}
+@end
+
+@implementation AppController
+
+/* ---------------- 启动 ---------------- */
+
+- (void)applicationWillFinishLaunching:(NSNotification *)note {
+    // 接管 pear:// 协议：系统里其他组件（历史遗留的深度卸载联动）
+    // 把被删除的 App 路径用这个协议发过来，我们直接接住，不再让系统弹「未设定用来打开URL」
+    [[NSAppleEventManager sharedAppleEventManager]
+        setEventHandler:self
+            andSelector:@selector(handleGetURL:withReply:)
+          forEventClass:kInternetEventClass
+             andEventID:kAEGetURL];
+}
+
+- (void)handleGetURL:(NSAppleEventDescriptor *)event withReply:(NSAppleEventDescriptor *)reply {
+    NSString *urlString = [[event paramDescriptorForKeyword:keyDirectObject] stringValue];
+    if (!urlString.length) return;
+
+    NSURLComponents *comps = [NSURLComponents componentsWithString:urlString];
+    NSString *target = nil;
+    for (NSURLQueryItem *item in comps.queryItems) {
+        if ([item.name isEqualToString:@"path"]) {
+            target = item.value;
+            break;
+        }
+    }
+    if (!target.length) return;
+
+    [self setPendingForPath:target];
+    [NSApp activateIgnoringOtherApps:YES];
+}
+
+// 把一个被删除的 App 路径变成界面上的提示条
+- (void)setPendingForPath:(NSString *)path {
+    if (!path.length) return;
+    NSString *name = path.lastPathComponent;
+    if ([name.lowercaseString containsString:@"agentclear"]) return;
+    if ([name.lowercaseString containsString:@"cleargent"]) return;
+    if ([name.lowercaseString containsString:@"orphansweep"]) return;
+
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [path stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *display = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"]
+                        ?: [name stringByDeletingPathExtension];
+    NSString *bundleId = info[@"CFBundleIdentifier"] ?: @"";
+
+    NSDictionary *payload = @{
+        @"name": display,
+        @"bundleId": bundleId,
+        @"path": path,
+        @"ts": @([[NSDate date] timeIntervalSince1970]),
+    };
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    [data writeToFile:PendingPath() atomically:YES];   // 落盘，下次启动还能补上
+
+    // 同时直接进内存状态，界面立刻能拿到（不必等 1.2s 轮询）
+    if (self.state) self.state[@"pending"] = payload;
+
+    [self notifyTrashed:payload];
+}
+
+/* ---------------- 尺寸格式化 ---------------- */
+
+static NSString *HumanSize(unsigned long long bytes) {
+    if (bytes < 1024) return [NSString stringWithFormat:@"%llu B", bytes];
+    double v = bytes / 1024.0;
+    NSArray *units = @[@"KB", @"MB", @"GB", @"TB"];
+    NSUInteger i = 0;
+    while (v >= 1024.0 && i < units.count - 1) { v /= 1024.0; i++; }
+    return [NSString stringWithFormat:@"%.1f %@", v, units[i]];
+}
+
+// 菜单栏文字要短：774 MB / 2.1 GB，避免在状态栏里被挤掉
+static NSString *MenuBarSizeText(unsigned long long bytes) {
+    if (bytes < 1024) return [NSString stringWithFormat:@"%llu B", bytes];
+    double v = bytes / 1024.0;
+    NSArray *units = @[@"KB", @"MB", @"GB", @"TB"];
+    NSUInteger i = 0;
+    while (v >= 1024.0 && i < units.count - 1) { v /= 1024.0; i++; }
+    NSString *num = v >= 100.0 ? [NSString stringWithFormat:@"%.0f", v]
+                               : [NSString stringWithFormat:@"%.1f", v];
+    return [NSString stringWithFormat:@"%@ %@", num, units[i]];
+}
+
+// 通知链路的诊断日志：默认关闭。
+// 在 ~/Library/Application Support/ClearGent/DEBUG 放一个文件即可打开（open 不传环境变量，只能用文件开关）
+static BOOL DebugEnabled(void) {
+    static int cached = -1;
+    if (cached < 0) {
+        NSString *flag = [AppSupportDir() stringByAppendingPathComponent:@"DEBUG"];
+        cached = [[NSFileManager defaultManager] fileExistsAtPath:flag] ? 1 : 0;
+    }
+    return cached == 1;
+}
+
+static void NotifyLog(NSString *fmt, ...) {
+    if (!DebugEnabled()) return;
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+    NSString *file = [AppSupportDir() stringByAppendingPathComponent:@"notify.log"];
+    NSString *stamp = [NSDateFormatter localizedStringFromDate:[NSDate date]
+                                                    dateStyle:NSDateFormatterNoStyle
+                                                    timeStyle:NSDateFormatterMediumStyle];
+    NSString *entry = [NSString stringWithFormat:@"[%@] %@\n", stamp, line];
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:file];
+    if (fh) {
+        [fh seekToEndOfFile];
+        [fh writeData:[entry dataUsingEncoding:NSUTF8StringEncoding]];
+        [fh closeFile];
+    } else {
+        [entry writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
+
+- (void)notifyTrashed:(NSDictionary *)payload {
+    self.lastNotifiedPath = payload[@"path"];
+    self.lastNotifiedAt = [[NSDate date] timeIntervalSince1970];
+    [self refreshTrashState];
+}
+
+/* ---------------- 菜单栏：缓存总量 + 一键清理 ---------------- */
+
+// 与应用图标同一套语言：纯黑剪影 + 透明镂空，template 模式自动适配深浅色菜单栏
+static NSImage *MenuBarIcon(void) {
+    CGFloat s = 18.0;
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(s, s)];
+    [img lockFocus];
+
+    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(4.0, 1.8, 10.0, 11.0)
+                                                       xRadius:2.3 yRadius:2.3];
+    NSBezierPath *lid = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2.2, 12.4, 13.6, 2.3)
+                                                      xRadius:1.15 yRadius:1.15];
+    NSBezierPath *handle = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(6.9, 14.4, 4.2, 2.4)
+                                                         xRadius:1.2 yRadius:1.2];
+    [[NSColor blackColor] setFill];
+    [body fill];
+    [lid fill];
+    [handle fill];
+
+    // 两条镂空槽
+    [NSGraphicsContext currentContext].compositingOperation =
+        NSCompositingOperationDestinationOut;
+    NSBezierPath *slit1 = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(7.1, 4.2, 1.5, 6.0)
+                                                        xRadius:0.75 yRadius:0.75];
+    NSBezierPath *slit2 = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(9.9, 4.2, 1.5, 6.0)
+                                                        xRadius:0.75 yRadius:0.75];
+    [[NSColor blackColor] setFill];
+    [slit1 fill];
+    [slit2 fill];
+    [NSGraphicsContext currentContext].compositingOperation =
+        NSCompositingOperationSourceOver;
+
+    [img unlockFocus];
+    img.template = YES;
+    return img;
+}
+
+- (void)setupStatusItem {
+    self.statusItem = [[NSStatusBar systemStatusBar]
+        statusItemWithLength:NSVariableStatusItemLength];
+    NSStatusBarButton *button = self.statusItem.button;
+    button.image = MenuBarIcon();
+    button.imagePosition = NSImageLeft;
+    button.imageScaling = NSImageScaleNone;
+    button.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+
+    NSMenu *menu = [[NSMenu alloc] init];
+
+    self.cleanHeader = [[NSMenuItem alloc] initWithTitle:@"正在统计…"
+                                                  action:nil keyEquivalent:@""];
+    self.cleanHeader.enabled = NO;
+    [menu addItem:self.cleanHeader];
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *clean = [[NSMenuItem alloc] initWithTitle:@"一键清理安全缓存"
+                                                   action:@selector(menuQuickClean:)
+                                            keyEquivalent:@""];
+    clean.target = self;
+    self.quickCleanItem = clean;
+    [menu addItem:clean];
+
+    NSMenuItem *rescan = [[NSMenuItem alloc] initWithTitle:@"重新扫描缓存"
+                                                    action:@selector(menuRescanJunk:)
+                                             keyEquivalent:@""];
+    rescan.target = self;
+    [menu addItem:rescan];
+
+    NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"打开主界面"
+                                                  action:@selector(showMainWindow)
+                                           keyEquivalent:@""];
+    open.target = self;
+    [menu addItem:open];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
+    NSMenuItem *trash = [[NSMenuItem alloc] initWithTitle:@"清空废纸篓…"
+                                                   action:@selector(emptyTrash:)
+                                            keyEquivalent:@""];
+    trash.target = self;
+    [menu addItem:trash];
+
+    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出 ClearGent"
+                                                  action:@selector(terminate:)
+                                           keyEquivalent:@"q"];
+    quit.target = NSApp;
+    [menu addItem:quit];
+
+    menu.delegate = self;
+    self.statusItem.menu = menu;
+    [self updateStatusItem];
+}
+
+- (void)updateStatusItem {
+    if (!self.statusItem) return;
+    unsigned long long safeBytes = 0;
+    unsigned long long totalBytes = 0;
+    NSInteger safeCount = 0;
+    for (NSDictionary *it in self.junkState[@"items"]) {
+        if (![it isKindOfClass:[NSDictionary class]]) continue;
+        totalBytes += [it[@"sizeBytes"] unsignedLongLongValue];
+        if ([it[@"defaultSelect"] boolValue] && ![it[@"running"] boolValue]) {
+            safeBytes += [it[@"sizeBytes"] unsignedLongLongValue];
+            safeCount++;
+        }
+    }
+    if (safeCount) {
+        self.cleanHeader.title = [NSString stringWithFormat:@"可清理 %@ · %ld 项",
+                                  HumanSize(safeBytes), (long)safeCount];
+    } else if (totalBytes) {
+        self.cleanHeader.title = [NSString stringWithFormat:
+            @"有 %@ 缓存属于运行中的应用，退出后可清理", HumanSize(totalBytes)];
+    } else {
+        self.cleanHeader.title = @"缓存都很干净";
+    }
+    self.quickCleanItem.enabled = safeCount > 0;
+
+    // 菜单栏始终显示一个体积：优先「可清理」；没有可清理项时退回缓存总量，
+    // 并用灰色表示这些缓存属于运行中的应用、当前不能一键清理。
+    unsigned long long shown = safeCount ? safeBytes : totalBytes;
+    if (!shown) {
+        self.statusItem.button.attributedTitle =
+            [[NSAttributedString alloc] initWithString:@""];
+        return;
+    }
+    // 可清理用 labelColor；运行中缓存用浅灰，避免在深色菜单栏上看不清
+    NSColor *color = safeCount ? [NSColor labelColor]
+        : [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
+            NSAppearanceName name = [appearance bestMatchFromAppearancesWithNames:
+                @[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+            return [name isEqualToString:NSAppearanceNameDarkAqua]
+                ? [NSColor colorWithWhite:0.78 alpha:1.0]
+                : [NSColor colorWithWhite:0.45 alpha:1.0];
+          }];
+    NSAttributedString *title = [[NSAttributedString alloc]
+        initWithString:[NSString stringWithFormat:@" %@", MenuBarSizeText(shown)]
+            attributes:@{
+                NSFontAttributeName:
+                    [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium],
+                NSForegroundColorAttributeName: color,
+            }];
+    self.statusItem.button.attributedTitle = title;
+}
+
+// 缓存体积不是每秒统计出来的（全量重算很重），但也不该一直停在启动时那份结果：
+// 定时静默重扫 + 每次打开菜单时按需重扫，让菜单栏维持“接近实时”。
+- (void)startMenuRefreshTimer {
+    __weak typeof(self) weakSelf = self;
+    self.menuRefreshTimer = [NSTimer scheduledTimerWithTimeInterval:15 * 60
+                                                           repeats:YES
+                                                             block:^(NSTimer *timer) {
+        [weakSelf silentlyRefreshJunkIfStale];
+    }];
+}
+
+- (void)silentlyRefreshJunkIfStale {
+    if (!self.statusItem || self.scanTask.isRunning) return;
+    NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
+    if ([[NSDate date] timeIntervalSince1970] - ts < 60) return;
+
+    NSString *keepMode = self.mode ?: @"orphan";
+    self.cleanHeader.title = @"正在刷新缓存…";
+    [self startScan:nil mode:@"junk"];
+    // startScan 会把界面切到缓存页；后台刷新不打断用户当前所在的页签
+    self.mode = keepMode;
+    self.state = [self stateForMode:keepMode];
+}
+
+- (void)menuWillOpen:(NSMenu *)menu {
+    [self silentlyRefreshJunkIfStale];
+}
+
+- (void)menuRescanJunk:(id)sender {
+    [self startScan:nil mode:@"junk"];
+    [self updateStatusItem];
+}
+
+- (void)menuQuickClean:(id)sender {
+    if (self.scanTask.isRunning) return;
+    NSMutableArray *paths = [NSMutableArray array];
+    for (NSDictionary *it in self.junkState[@"items"]) {
+        if (![it isKindOfClass:[NSDictionary class]]) continue;
+        NSString *p = it[@"path"];
+        if (![p isKindOfClass:[NSString class]] || !p.length) continue;
+        if (![it[@"defaultSelect"] boolValue] || [it[@"running"] boolValue]) continue;
+        [paths addObject:p];
+    }
+    if (!paths.count) {
+        NSBeep();
+        return;
+    }
+
+    NSArray *targets = paths;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *out = [self trashPathsSync:targets mode:@"junk"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            NSMutableArray *kept = [NSMutableArray array];
+            for (NSDictionary *it in self.junkState[@"items"]) {
+                if (![out[@"removed"] containsObject:it[@"path"]]) [kept addObject:it];
+            }
+            self.junkState[@"items"] = kept;
+            self.junkState[@"count"] = @(kept.count);
+            self.junkState[@"status"] = [NSString stringWithFormat:
+                @"已一键清理 %lu 项，移入废纸篓后可撤销",
+                (unsigned long)[out[@"removed"] count]];
+            [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
+            [self saveScanCacheForMode:@"junk"];
+            [self updateStatusItem];
+        });
+    });
+}
+
+// 同步执行删除，返回 {results, removed, batchId}。
+// 主界面与菜单栏共用，避免两套删除逻辑各自演化。
+- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode {
+    NSMutableArray *results = [NSMutableArray array];
+    NSMutableArray *removed = [NSMutableArray array];
+    NSMutableArray *logItems = [NSMutableArray array];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    for (id raw in paths) {
+        if (![raw isKindOfClass:[NSString class]]) continue;
+        NSString *p = raw;
+        if (![fm fileExistsAtPath:p]) {
+            [results addObject:@{@"path": p, @"ok": @NO, @"error": @"路径不存在"}];
+            continue;
+        }
+        if (![self isAllowedPath:p]) {
+            [results addObject:@{@"path": p, @"ok": @NO, @"error": @"不在允许范围内"}];
+            continue;
+        }
+        NSError *err = nil;
+        NSURL *resulting = nil;
+        if ([fm trashItemAtURL:[NSURL fileURLWithPath:p]
+             resultingItemURL:&resulting
+                        error:&err] &&
+            ![fm fileExistsAtPath:p]) {
+            [results addObject:@{@"path": p, @"ok": @YES}];
+            [removed addObject:p];
+            NSMutableDictionary *entry = [@{@"original": p} mutableCopy];
+            if (resulting.path.length) entry[@"trashed"] = resulting.path;
+            [logItems addObject:entry];
+        } else {
+            NSString *msg = err.localizedDescription ?: @"移入废纸篓失败";
+            [results addObject:@{@"path": p, @"ok": @NO, @"error": msg}];
+        }
+    }
+
+    NSString *batchId = [self appendTrashBatch:logItems mode:mode];
+    return @{@"results": results,
+             @"removed": removed,
+             @"batchId": batchId ?: [NSNull null]};
+}
+
+
+/* ---------------- 废纸篓状态 + 菜单栏常驻指示 ---------------- */
+
+// ~/.Trash 默认不允许枚举；有「完全磁盘访问权限」时才能列目录。
+// 列不出来就退回到「已知路径 + 逐个 fileExistsAtPath」——已知路径是可以读的。
+- (NSArray<NSString *> *)trashContents {
+    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    NSError *error = nil;
+    NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:trash error:&error];
+    if (names) {
+        self.trashCountExact = YES;
+        NSMutableArray *out = [NSMutableArray array];
+        for (NSString *n in names) {
+            if ([n hasPrefix:@"."]) continue;
+            [out addObject:[trash stringByAppendingPathComponent:n]];
+        }
+        return out;
+    }
+
+    // 没有「完全磁盘访问权限」，直接列目录会被拒。
+    // 退一步用事件流里见过的路径，剔除已经不存在的。
+    // 注意：不走 AppleScript 问 Finder —— 那会触发「想访问其他 App 的数据」授权弹窗，
+    // 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次启动都弹一次。
+    // 这份清单只覆盖「本应用见过的」，不是真实总数。
+    self.trashCountExact = NO;
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *p in [self.trashItems copy]) {
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) [out addObject:p];
+        else [self.trashItems removeObject:p];
+    }
+    return out;
+}
+
+- (void)refreshTrashState {
+    NSArray *items = [self trashContents];
+    NSInteger count = (NSInteger)items.count;
+    unsigned long long size = [self totalSizeOf:items];
+    NSInteger previousCount = self.lastKnownCount;
+    BOOL changed = (count != previousCount) || (size != self.lastKnownSize);
+    self.lastKnownCount = count;
+    self.lastKnownSize = size;
+
+    if (changed) {
+        // 内容变了：之前手动关掉的悬浮窗重新出现
+        self.widgetDismissed = NO;
+        NotifyLog(@"废纸篓 %ld 项 / %@（精确=%d）", (long)count,
+                  HumanSize(size), self.trashCountExact);
+    }
+
+    // 只要废纸篓里有东西就显示悬浮窗
+    [self updateTrashWidgetCount:count size:size];
+}
+
+// 递归统计体积；目录要逐层走，attributesOfItem 只给目录自身的大小
+- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths {    unsigned long long total = 0;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    for (NSString *p in paths) {
+        NSDictionary *attrs = [fm attributesOfItemAtPath:p error:NULL];
+        if (!attrs) continue;
+        if ([attrs[NSFileType] isEqualToString:NSFileTypeDirectory]) {
+            NSDirectoryEnumerator *e = [fm enumeratorAtPath:p];
+            for (NSString *rel in e) {
+                NSDictionary *a = [e fileAttributes];
+                total += [a[NSFileSize] unsignedLongLongValue];
+            }
+        } else {
+            total += [attrs[NSFileSize] unsignedLongLongValue];
+        }
+    }
+    return total;
+}
+
+/* ---------------- 左上角废纸篓悬浮窗（一键清空） ---------------- */
+
+- (void)setupTrashWidget {
+    if (self.trashWidget) return;
+
+    CGFloat w = 378, h = 80;
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
+                                               styleMask:(NSWindowStyleMaskBorderless |
+                                                          NSWindowStyleMaskNonactivatingPanel)
+                                                 backing:NSBackingStoreBuffered
+                                                   defer:NO];
+    panel.opaque = NO;
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = YES;
+    panel.level = NSFloatingWindowLevel;
+    panel.movableByWindowBackground = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorStationary;
+
+    // 深色半透明磨砂卡片：透出后面的桌面
+    NSView *bg = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
+    bg.wantsLayer = YES;
+    bg.layer.cornerRadius = 20;
+    bg.layer.masksToBounds = YES;
+    // 磨砂层外扩 2pt，它自带的一圈亮边被容器裁掉，卡片就不会有描边
+    NSVisualEffectView *fx = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(-2, -2, w + 4, h + 4)];
+    fx.material = NSVisualEffectMaterialHUDWindow;
+    fx.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    fx.state = NSVisualEffectStateActive;
+    fx.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    [bg addSubview:fx];
+    [panel setContentView:bg];
+
+    // 左侧灰色圆角块 + 白色垃圾桶
+    NSView *tile = [[NSView alloc] initWithFrame:NSMakeRect(16, 19, 42, 42)];
+    tile.wantsLayer = YES;
+    tile.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
+    tile.layer.cornerRadius = 11;
+    [bg addSubview:tile];
+
+    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(9, 9, 24, 24)];
+    icon.image = [NSImage imageWithSystemSymbolName:@"trash.fill"
+                           accessibilityDescription:@"废纸篓"];
+    icon.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1.0];
+    icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:20
+                                                                             weight:NSFontWeightSemibold];
+    [tile addSubview:icon];
+
+    NSTextField *title = [NSTextField labelWithString:@"废纸篓"];
+    title.frame = NSMakeRect(72, 43, 190, 15);
+    title.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    title.textColor = [NSColor colorWithWhite:1.0 alpha:0.58];
+    [bg addSubview:title];
+
+    NSTextField *sub = [NSTextField labelWithString:@"读取中…"];
+    sub.frame = NSMakeRect(72, 21, 190, 21);
+    sub.font = [NSFont systemFontOfSize:16.5 weight:NSFontWeightSemibold];
+    sub.textColor = [NSColor colorWithWhite:1.0 alpha:0.97];
+    sub.lineBreakMode = NSLineBreakByTruncatingTail;
+    [bg addSubview:sub];
+    self.widgetSub = sub;
+
+    // 蓝色胶囊「清空」按钮
+    ACFeedbackButton *empty = [[ACFeedbackButton alloc] initWithFrame:NSMakeRect(w - 78, 25, 62, 30)];
+    empty.bordered = NO;
+    empty.wantsLayer = YES;
+    empty.layer.backgroundColor = [NSColor colorWithSRGBRed:0x0A / 255.0
+                                                      green:0x84 / 255.0
+                                                       blue:1.0
+                                                      alpha:1.0].CGColor;
+    empty.layer.cornerRadius = 15;
+    empty.layer.masksToBounds = YES;
+    empty.attributedTitle = [[NSAttributedString alloc] initWithString:@"清空" attributes:@{
+        NSFontAttributeName: [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold],
+        NSForegroundColorAttributeName: [NSColor whiteColor],
+    }];
+    empty.target = self;
+    empty.action = @selector(widgetEmptyTrash:);
+    [bg addSubview:empty];
+
+    // 右上角关闭：灰色实心圆 + 镂空 ✕
+    ACFeedbackButton *close = [[ACFeedbackButton alloc] initWithFrame:NSMakeRect(w - 26, h - 26, 18, 18)];
+    close.bordered = NO;
+    close.image = [NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
+                            accessibilityDescription:@"关闭"];
+    close.imageScaling = NSImageScaleProportionallyDown;
+    close.contentTintColor = [NSColor colorWithWhite:1.0 alpha:0.45];
+    close.target = self;
+    close.action = @selector(hideTrashWidget:);
+    [bg addSubview:close];
+
+    self.trashWidget = panel;
+
+    NSScreen *screen = [NSScreen mainScreen];
+    NSRect visible = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    [panel setFrameOrigin:NSMakePoint(NSMinX(visible) + 20,
+                                      NSMaxY(visible) - h - 14)];
+}
+
+// 只要废纸篓里有东西就显示；清空或手动关掉后收起
+- (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size {
+    if (count <= 0 || self.widgetDismissed) {
+        [self.trashWidget orderOut:nil];
+        return;
+    }
+    [self setupTrashWidget];
+    self.widgetSub.stringValue = [NSString stringWithFormat:@"%ld 项 · %@",
+                                  (long)count, HumanSize(size)];
+    if (!self.trashWidget.isVisible) {
+        [self.trashWidget orderFrontRegardless];   // 显示但不抢焦点
+    }
+}
+
+- (void)widgetEmptyTrash:(id)sender {
+    [self emptyTrash:sender];
+}
+
+- (void)hideTrashWidget:(id)sender {
+    // 只收起当前这次；废纸篓内容再变化时会重新出现
+    self.widgetDismissed = YES;
+    [self.trashWidget orderOut:nil];
+}
+
+// 每 20 秒对一次账：用户在 Finder 里清空了，菜单栏数字要跟上
+- (void)startTrashSweep {
+    if (!self.trashItems) self.trashItems = [NSMutableSet set];
+    __weak typeof(self) weakSelf = self;
+    self.trashSweepTimer = [NSTimer scheduledTimerWithTimeInterval:20.0
+                                                           repeats:YES
+                                                             block:^(NSTimer *t) {
+        [weakSelf refreshTrashState];
+    }];
+}
+
+- (void)openTrash:(id)sender {
+    [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:
+        [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]];
+}
+
+// 一键清空：直接删掉 ~/.Trash 的直接子项。
+// 不走 AppleScript —— 那会触发「想访问其他 App 的数据」授权弹窗，
+// 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次都要重新点一遍。
+- (void)emptyTrash:(id)sender {
+    NotifyLog(@"请求清空废纸篓");
+
+    if ([self emptyTrashDirectly]) {
+        [self afterEmptyTrash];
+        return;
+    }
+
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"还差一步权限";
+    alert.informativeText = @"ClearGent 需要「完全磁盘访问权限」才能清空废纸篓。\n\n"
+                             "到「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里勾选 ClearGent，"
+                             "然后重新打开它。";
+    [alert addButtonWithTitle:@"打开设置"];
+    [alert addButtonWithTitle:@"打开废纸篓"];
+    [alert addButtonWithTitle:@"取消"];
+    NSModalResponse r = [alert runModal];
+    if (r == NSAlertFirstButtonReturn) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:
+            @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]];
+    } else if (r == NSAlertSecondButtonReturn) {
+        [self openTrash:nil];
+    }
+}
+
+// 直接删除废纸篓内容；列不出目录就返回 NO，交回上层处理
+- (BOOL)emptyTrashDirectly {
+    NSArray *items = [self trashContents];
+    if (!self.trashCountExact) return NO;   // 没有权限，别乱删
+
+    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    NSString *prefix = [trash stringByAppendingString:@"/"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    NSInteger removed = 0;
+    for (NSString *p in items) {
+        // 护栏：只动 ~/.Trash 的直接子项
+        if (![p hasPrefix:prefix]) continue;
+        if ([[p substringFromIndex:prefix.length] containsString:@"/"]) continue;
+        if ([fm removeItemAtPath:p error:NULL]) removed++;
+    }
+    NotifyLog(@"直接清空：删除 %ld 项", (long)removed);
+    return removed > 0 || items.count == 0;
+}
+
+- (void)afterEmptyTrash {
+    __weak typeof(self) weakSelf = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                   dispatch_get_main_queue(), ^{
+        [weakSelf refreshTrashState];
+    });
+}
+
+- (void)applicationDidFinishLaunching:(NSNotification *)note {
+    // 单实例：后台常驻进程是唯一权威。正常启动时把「显示主窗口」请求转给它，自己退出。
+    NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
+    for (NSRunningApplication *other in
+         [NSRunningApplication runningApplicationsWithBundleIdentifier:bid]) {
+        if (other.processIdentifier != getpid()) {
+            if (!gBackgroundMode) {
+                [[NSDistributedNotificationCenter defaultCenter]
+                    postNotificationName:kShowWindowNotification
+                                  object:nil userInfo:nil deliverImmediately:YES];
+            }
+            [NSApp terminate:nil];
+            return;
+        }
+    }
+
+    // 常驻形态只有菜单栏：无论用哪种方式启动都不占 Dock
+    [[NSDistributedNotificationCenter defaultCenter]
+        addObserver:self selector:@selector(showMainWindow)
+               name:kShowWindowNotification object:nil];
+
+    NSString *res = [[NSBundle mainBundle] resourcePath];
+    self.webDir = [res stringByAppendingPathComponent:@"app/web"];
+    self.scanScript = [res stringByAppendingPathComponent:@"app/scan.py"];
+
+    // 优先展示上次扫描结果，避免每次打开都重新扫描受 TCC 保护的目录
+    self.orphanState = [self loadStateAtPath:ScanCachePath() mode:@"orphan"];
+    self.junkState = [self loadStateAtPath:JunkCachePath() mode:@"junk"];
+    self.uninstallState = [self loadStateAtPath:UninstallCachePath() mode:@"uninstall"];
+    self.usageState = [self loadStateAtPath:UsageCachePath() mode:@"usage"];
+    self.iconCache = [NSMutableDictionary dictionary];
+    self.mode = @"orphan";
+    self.state = self.orphanState;
+
+    [self buildMenu];
+
+    WKWebViewConfiguration *cfg = [[WKWebViewConfiguration alloc] init];
+    [cfg setURLSchemeHandler:self forURLScheme:@"cleargent"];
+    [cfg.userContentController addScriptMessageHandler:self name:@"os"];
+
+    NSRect frame = NSMakeRect(0, 0, 1220, 820);
+    NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+    self.window = [[NSWindow alloc] initWithContentRect:frame
+                                              styleMask:mask
+                                                backing:NSBackingStoreBuffered
+                                                  defer:NO];
+    self.window.title = @"ClearGent";
+    self.window.minSize = NSMakeSize(940, 560);
+    self.window.releasedWhenClosed = NO;
+    [self.window center];
+
+    self.web = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    self.web.UIDelegate = self;
+    self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self.window.contentView addSubview:self.web];
+
+    // 后台常驻：创建窗口但不显示、不抢焦点，只保留菜单栏入口
+    if (!gBackgroundMode) {
+        [self.window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+    }
+
+    [self.web loadRequest:[NSURLRequest requestWithURL:
+        [NSURL URLWithString:@"cleargent://app/index.html"]]];
+
+    [self startPendingWatch];
+    [self startTrashWatch];
+    [self setupStatusItem];
+    [self startMenuRefreshTimer];
+    [self startTrashSweep];
+    [self refreshTrashState];
+
+    // 后台常驻模式不扫描；正常启动时（用户主动打开）才补首次扫描
+    if (!gBackgroundMode) [self maybeInitialScan];
+
+    // 菜单栏需要缓存总量：后台实例启动时若缓存过期或规则版本变旧就静默重扫一次
+    if (gBackgroundMode) {
+        NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
+        NSInteger rules = [self.junkState[@"rulesVersion"] integerValue];
+        if ([[NSDate date] timeIntervalSince1970] - ts > 6 * 3600 || rules != 2) {
+            [self startScan:nil mode:@"junk"];
+            // startScan 会切界面模式，后台实例没有窗口，切回去避免下次开窗默认停在缓存页
+            self.mode = @"orphan";
+            self.state = self.orphanState;
+        }
+    }
+}
+
+/* ---------------- 运行期实时监听 ~/.Trash ---------------- */
+
+static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t count,
+                              void *paths, const FSEventStreamEventFlags flags[],
+                              const FSEventStreamEventId ids[]) {
+    AppController *ctrl = (__bridge AppController *)info;
+    NSArray *arr = (__bridge NSArray *)paths;
+    // FSEvents 回调线程不固定，统一回主线程处理
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [ctrl noteTrashPaths:arr];
+    });
+}
+
+- (void)startTrashWatch {
+    self.liveEvents = [NSMutableArray array];
+    self.launchedAt = [[NSDate date] timeIntervalSince1970];
+    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    FSEventStreamContext ctx = {0, (__bridge void *)self, NULL, NULL, NULL};
+
+    // 从「当前事件 ID 往回退一段」开始：启动瞬间会把最近的变更回放一遍，
+    // 这样已经躺在废纸篓里的东西也能被统计到（SinceNow 只看未来，会漏掉）
+    FSEventStreamRef stream = FSEventStreamCreate(NULL, LiveTrashCallback, &ctx,
+        (__bridge CFArrayRef)@[trash],
+        FSEventsGetCurrentEventId() - 5000,
+        0.3,
+        kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagUseCFTypes |
+        kFSEventStreamCreateFlagWatchRoot);
+    if (!stream) {
+        NotifyLog(@"FSEventStreamCreate 失败");
+        return;
+    }
+
+    FSEventStreamSetDispatchQueue(stream, dispatch_get_main_queue());
+    if (!FSEventStreamStart(stream)) {
+        NotifyLog(@"FSEventStreamStart 失败（%s）", strerror(errno));
+        FSEventStreamRelease(stream);
+        return;
+    }
+    self.trashStream = stream;
+    NotifyLog(@"废纸篓事件流已启动: %@", trash);
+}
+
+- (void)noteTrashPaths:(NSArray *)paths {
+    NotifyLog(@"收到 %lu 个事件", (unsigned long)paths.count);
+    if (!self.liveEvents) self.liveEvents = [NSMutableArray array];
+    if (!self.trashItems) self.trashItems = [NSMutableSet set];
+    for (id p in paths) {
+        if (![p isKindOfClass:[NSString class]]) continue;
+        [self.liveEvents addObject:p];
+        // 记下来，没权限枚举废纸篓时靠这份清单估算剩余项数
+        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) [self.trashItems addObject:p];
+    }
+    // 拖动一批文件会连发很多事件，等安静下来再取最后一个
+    [self.liveDebounce invalidate];
+    __weak typeof(self) weakSelf = self;
+    self.liveDebounce = [NSTimer scheduledTimerWithTimeInterval:0.35
+                                                        repeats:NO
+                                                          block:^(NSTimer *t) {
+        [weakSelf flushLiveEvents];
+    }];
+}
+
+- (void)flushLiveEvents {
+    NSArray *events = [self.liveEvents copy];
+    [self.liveEvents removeAllObjects];
+    if (!events.count) return;
+
+    // 事件按时间顺序返回，取最后一个真正的 .app
+    NSString *candidate = nil;
+    for (NSString *path in events) {
+        NSString *name = path.lastPathComponent;
+        if (![name.lowercaseString hasSuffix:@".app"]) continue;
+        if ([name.lowercaseString containsString:@"agentclear"]) continue;
+        if ([name.lowercaseString containsString:@"cleargent"]) continue;
+        if ([name.lowercaseString containsString:@"orphansweep"]) continue;
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) continue;
+        candidate = path;
+    }
+    if (!candidate) {
+        // 不是 App（照片、文档、文件夹等），只要刷新废纸篓统计
+        [self refreshTrashState];
+        return;
+    }
+
+    if ([self isStartupReplay]) {
+        // 启动回放：只补状态，不弹提示条
+        [self refreshTrashState];
+        return;
+    }
+
+    [self setPendingForPath:candidate];
+    [self.web evaluateJavaScript:@"window.__onPending && window.__onPending()"
+               completionHandler:nil];
+}
+
+// 启动后头 6 秒内收到的事件，是事件流回放的历史记录，不当成「刚刚发生」
+- (BOOL)isStartupReplay {
+    return ([[NSDate date] timeIntervalSince1970] - self.launchedAt) < 6.0;
+}
+
+- (void)stopTrashWatch {    if (!self.trashStream) return;
+    FSEventStreamStop(self.trashStream);
+    FSEventStreamInvalidate(self.trashStream);
+    FSEventStreamRelease(self.trashStream);
+    self.trashStream = NULL;
+}
+
+/* ---------------- 废纸篓事件接收 ---------------- */
+
+- (void)startPendingWatch {
+    __weak typeof(self) weakSelf = self;
+    self.pendingTimer = [NSTimer scheduledTimerWithTimeInterval:1.2
+                                                       repeats:YES
+                                                         block:^(NSTimer *timer) {
+        [weakSelf checkPending];
+    }];
+}
+
+- (void)checkPending {
+    NSString *path = PendingPath();
+    if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return;
+
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
+    if (!data.length) return;
+
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]]) return;
+
+    // 超过 3 分钟的旧事件直接丢弃
+    double ts = [obj[@"ts"] doubleValue];
+    if (fabs([[NSDate date] timeIntervalSince1970] - ts) > 180) return;
+
+    self.state[@"pending"] = obj;
+    [self.web evaluateJavaScript:@"window.__onPending && window.__onPending()"
+               completionHandler:nil];
+}
+
+- (void)buildMenu {
+    NSMenu *mainMenu = [[NSMenu alloc] init];
+
+    NSMenuItem *appItem = [[NSMenuItem alloc] init];
+    [mainMenu addItem:appItem];
+    NSMenu *appMenu = [[NSMenu alloc] init];
+    appItem.submenu = appMenu;
+    [appMenu addItemWithTitle:@"关于 ClearGent" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"隐藏 ClearGent" action:@selector(hide:) keyEquivalent:@"h"];
+    [appMenu addItemWithTitle:@"隐藏其他" action:@selector(hideOtherApplications:) keyEquivalent:@""];
+    [appMenu addItem:[NSMenuItem separatorItem]];
+    [appMenu addItemWithTitle:@"退出 ClearGent" action:@selector(terminate:) keyEquivalent:@"q"];
+
+    NSMenuItem *editItem = [[NSMenuItem alloc] init];
+    [mainMenu addItem:editItem];
+    NSMenu *editMenu = [[NSMenu alloc] initWithTitle:@"编辑"];
+    editItem.submenu = editMenu;
+    [editMenu addItemWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    [editMenu addItemWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"];
+    [editMenu addItemWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"];
+    [editMenu addItemWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"];
+    [editMenu addItemWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"];
+
+    NSMenuItem *winItem = [[NSMenuItem alloc] init];
+    [mainMenu addItem:winItem];
+    NSMenu *winMenu = [[NSMenu alloc] initWithTitle:@"窗口"];
+    winItem.submenu = winMenu;
+    [winMenu addItemWithTitle:@"最小化" action:@selector(performMiniaturize:) keyEquivalent:@"m"];
+    [winMenu addItemWithTitle:@"缩放" action:@selector(performZoom:) keyEquivalent:@""];
+
+    [NSApp setMainMenu:mainMenu];
+}
+
+// 只有「还没有任何缓存」且用户真的要看主界面时，才做一次扫描。
+// 后台常驻启动本身绝不触发扫描，避免登录时莫名弹出系统授权。
+- (void)maybeInitialScan {
+    if (self.initialScanStarted) return;
+    // 缓存扫描开销大，只应在用户主动点「重新扫描」时触发
+    if (![self.mode isEqualToString:@"orphan"]) return;
+    if ([self.state[@"hasCache"] boolValue]) return;
+    if ([self.state[@"running"] boolValue]) return;
+    self.initialScanStarted = YES;
+    [self startScan:nil mode:@"orphan"];
+}
+
+// 用户从启动台 / 菜单栏点开时，把主窗口叫出来
+- (void)showMainWindow {
+    [self.window makeKeyAndOrderFront:nil];
+    [NSApp activateIgnoringOtherApps:YES];
+    [self maybeInitialScan];
+}
+
+- (BOOL)applicationShouldHandleReopen:(NSApplication *)sender
+                    hasVisibleWindows:(BOOL)hasVisibleWindows {
+    [self showMainWindow];
+    return YES;
+}
+
+// 关掉主窗口不等于退出：后台常驻进程要继续盯着废纸篓
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender {
+    return NO;
+}
+
+- (void)applicationWillTerminate:(NSNotification *)note {
+    [self.pollTimer invalidate];
+    [self.pendingTimer invalidate];
+    [self.liveDebounce invalidate];
+    [self stopTrashWatch];
+    if (self.scanTask && self.scanTask.isRunning) [self.scanTask terminate];
+    if (self.statePath) [[NSFileManager defaultManager] removeItemAtPath:self.statePath error:NULL];
+}
+
+/* ---------------- 界面资源：cleargent:// ---------------- */
+
+- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
+    NSURL *url = task.request.URL;
+    NSString *rel = url.path;
+    if (rel.length <= 1) rel = @"/index.html";
+    if ([rel containsString:@".."]) {
+        [task didFailWithError:[NSError errorWithDomain:@"cleargent" code:403 userInfo:nil]];
+        return;
+    }
+    NSString *file = [self.webDir stringByAppendingPathComponent:rel];
+    NSData *data = [NSData dataWithContentsOfFile:file];
+    if (!data) {
+        [task didFailWithError:[NSError errorWithDomain:@"cleargent" code:404 userInfo:nil]];
+        return;
+    }
+    NSURLResponse *resp = [[NSURLResponse alloc] initWithURL:url
+                                                    MIMEType:MimeForPath(file)
+                                       expectedContentLength:(NSInteger)data.length
+                                            textEncodingName:@"utf-8"];
+    [task didReceiveResponse:resp];
+    [task didReceiveData:data];
+    [task didFinish];
+}
+
+- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
+    // 无需处理
+}
+
+/* ---------------- 原生对话框（JS 的 alert/confirm 兜底） ---------------- */
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptConfirmPanelWithMessage:(NSString *)message
+                        initiatedByFrame:(WKFrameInfo *)frame
+                       completionHandler:(void (^)(BOOL))completionHandler {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"ClearGent";
+    alert.informativeText = message;
+    [alert addButtonWithTitle:@"确定"];
+    [alert addButtonWithTitle:@"取消"];
+    completionHandler([alert runModal] == NSAlertFirstButtonReturn);
+}
+
+- (void)webView:(WKWebView *)webView
+    runJavaScriptAlertPanelWithMessage:(NSString *)message
+                      initiatedByFrame:(WKFrameInfo *)frame
+                     completionHandler:(void (^)(void))completionHandler {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"ClearGent";
+    alert.informativeText = message;
+    [alert addButtonWithTitle:@"好"];
+    [alert runModal];
+    completionHandler();
+}
+
+/* ---------------- JS ↔ 原生 ---------------- */
+
+- (void)userContentController:(WKUserContentController *)ucc
+      didReceiveScriptMessage:(WKScriptMessage *)message {
+    NSDictionary *body = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
+    NSNumber *ident = body[@"id"];
+    NSString *path = body[@"path"] ?: @"";
+    NSDictionary *payload = [body[@"body"] isKindOfClass:[NSDictionary class]] ? body[@"body"] : @{};
+
+    if ([path isEqualToString:@"/api/state"]) {
+        NSString *want = payload[@"mode"];
+        if ([want isKindOfClass:[NSString class]] && ![want isEqualToString:self.mode] &&
+            !(self.scanTask && self.scanTask.isRunning)) {
+            [self switchMode:want];
+        }
+        NSMutableDictionary *out = [self.state mutableCopy];
+        out[@"whitelist"] = [self whitelist];
+        [self reply:ident payload:out];
+    } else if ([path isEqualToString:@"/api/mode"]) {
+        NSString *want = payload[@"mode"];
+        if (self.scanTask && self.scanTask.isRunning) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，暂不能切换"}];
+        } else {
+            [self switchMode:want];
+            NSMutableDictionary *out = [self.state mutableCopy];
+            out[@"whitelist"] = [self whitelist];
+            [self reply:ident payload:out];
+        }
+    } else if ([path isEqualToString:@"/api/scan"]) {
+        [self startScan:ident mode:payload[@"mode"] ?: self.mode];
+    } else if ([path isEqualToString:@"/api/trash"]) {
+        [self handleTrash:payload[@"paths"] ident:ident];
+    } else if ([path isEqualToString:@"/api/uninstall"]) {
+        [self handleUninstall:payload ident:ident];
+    } else if ([path isEqualToString:@"/api/appicon"]) {
+        [self handleAppIcon:payload[@"path"] ident:ident];
+    } else if ([path isEqualToString:@"/api/reveal"]) {
+        [self handleReveal:payload[@"path"] ident:ident];
+    } else if ([path isEqualToString:@"/api/trashInfo"]) {
+        [self handleTrashInfo:ident];
+    } else if ([path isEqualToString:@"/api/emptyTrash"]) {
+        [self handleEmptyTrash:ident];
+    } else if ([path isEqualToString:@"/api/undo"]) {
+        [self handleUndo:payload[@"batchId"] ident:ident];
+    } else if ([path isEqualToString:@"/api/history"]) {
+        [self handleHistory:ident];
+    } else if ([path isEqualToString:@"/api/whitelist"]) {
+        [self handleWhitelist:payload ident:ident];
+    } else if ([path isEqualToString:@"/api/openSettings"]) {
+        NSURL *url = [NSURL URLWithString:
+            @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"];
+        if (url) [[NSWorkspace sharedWorkspace] openURL:url];
+        [self reply:ident payload:@{@"ok": @YES}];
+    } else if ([path isEqualToString:@"/api/openTrash"]) {
+        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:
+            [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]];
+        [self reply:ident payload:@{@"ok": @YES}];
+    } else if ([path isEqualToString:@"/api/quit"]) {
+        [self reply:ident payload:@{@"ok": @YES}];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
+    } else if ([path isEqualToString:@"/api/clearPending"]) {
+        [self.state removeObjectForKey:@"pending"];
+        [self reply:ident payload:@{@"ok": @YES}];
+    } else if ([path isEqualToString:@"/api/ping"]) {
+        [self reply:ident payload:@{@"ok": @YES}];
+    } else {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"未知接口"}];
+    }
+}
+
+- (void)reply:(NSNumber *)ident payload:(id)payload {
+    if (!ident) return;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
+    if (!data) data = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
+    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    NSString *js = [NSString stringWithFormat:@"window.__nativeResolve(%@, %@)", ident, json];
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self.web evaluateJavaScript:js completionHandler:nil];
+    });
+}
+
+/* ---------------- 扫描 ---------------- */
+
+- (void)startScan:(NSNumber *)ident mode:(NSString *)mode {
+    if (self.scanTask && self.scanTask.isRunning) {
+        [self reply:ident payload:@{@"ok": @YES, @"started": @NO}];
+        return;
+    }
+    if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"uninstall"] &&
+        ![mode isEqualToString:@"usage"]) {
+        mode = @"orphan";
+    }
+
+    self.scanMode = mode;
+    self.mode = mode;
+    self.state = [self stateForMode:mode];
+
+    self.statePath = [NSTemporaryDirectory()
+        stringByAppendingPathComponent:[NSString stringWithFormat:@"cleargent-%d-%@.state",
+                                        getpid(), mode]];
+    [[NSFileManager defaultManager] removeItemAtPath:self.statePath error:NULL];
+
+    // 把当前正在运行的应用传给 Python，用于保守勾选（运行中的应用缓存默认不选）
+    NSMutableArray *runningIDs = [NSMutableArray array];
+    NSMutableArray *runningNames = [NSMutableArray array];
+    for (NSRunningApplication *app in [[NSWorkspace sharedWorkspace] runningApplications]) {
+        if (app.bundleIdentifier.length) [runningIDs addObject:app.bundleIdentifier];
+        if (app.localizedName.length) [runningNames addObject:app.localizedName];
+    }
+
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/python3";
+    task.arguments = @[self.scanScript, self.statePath, @"--mode", mode];
+    task.environment = @{
+        @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin",
+        @"HOME": NSHomeDirectory(),
+        @"LANG": @"en_US.UTF-8",
+        @"PYTHONDONTWRITEBYTECODE": @"1",
+        @"AGENTCLEAR_RUNNING_BUNDLE_IDS": [runningIDs componentsJoinedByString:@","],
+        @"AGENTCLEAR_RUNNING_NAMES": [runningNames componentsJoinedByString:@","],
+    };
+    task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+
+    @try {
+        [task launch];
+    } @catch (NSException *exc) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"无法启动扫描进程"}];
+        return;
+    }
+
+    self.scanTask = task;
+    self.state[@"running"] = @YES;
+    self.state[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
+        : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…" : @"正在扫描…");
+    self.state[@"progress"] = @0;
+    self.state[@"items"] = @[];
+    self.state[@"count"] = @0;
+    self.state[@"error"] = [NSNull null];
+
+    [self startPolling];
+    [self reply:ident payload:@{@"ok": @YES, @"started": @YES, @"mode": mode}];
+}
+
+- (void)startPolling {
+    if (self.pollTimer) return;
+    __weak typeof(self) weakSelf = self;
+    self.pollTimer = [NSTimer scheduledTimerWithTimeInterval:0.3
+                                                     repeats:YES
+                                                       block:^(NSTimer *timer) {
+        [weakSelf pollState];
+    }];
+}
+
+- (void)pollState {
+    NSData *data = [NSData dataWithContentsOfFile:self.statePath];
+    NSMutableDictionary *target = [self stateForMode:self.scanMode];
+    if (data.length) {
+        id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *snap = [obj mutableCopy];
+            snap[@"running"] = @(self.scanTask.isRunning);
+            snap[@"mode"] = self.scanMode;
+            [target removeAllObjects];
+            [target addEntriesFromDictionary:snap];
+            if ([self.mode isEqualToString:self.scanMode]) self.state = target;
+        }
+    }
+    if (!self.scanTask.isRunning) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+        target[@"running"] = @NO;
+        self.scanTask = nil;
+        [self saveScanCache];
+        [self updateStatusItem];
+        // 扫描完成后自动刷新菜单栏文字（后台常驻进程也会走到这里）
+        [self refreshTrashState];
+    }
+}
+
+// 把结果落盘。下次启动（含后台常驻进程重启）直接读缓存，不再触发系统授权弹窗。
+- (void)saveScanCache {
+    [self saveScanCacheForMode:self.scanMode ?: self.mode ?: @"orphan"];
+}
+
+- (NSMutableDictionary *)defaultStateForMode:(NSString *)mode {
+    BOOL junk = [mode isEqualToString:@"junk"];
+    BOOL un = [mode isEqualToString:@"uninstall"];
+    BOOL usage = [mode isEqualToString:@"usage"];
+    NSString *status = un ? @"还没有扫描过应用 · 点「重新扫描」开始"
+                          : (junk ? @"还没有扫描过缓存 · 点「重新扫描」开始"
+                                  : (usage ? @"还没有扫描过使用记录 · 点「重新扫描」开始"
+                                           : @"准备就绪"));
+    return [@{
+        @"mode": mode,
+        @"running": @NO,
+        @"status": status,
+        @"progress": @0,
+        @"installedCount": @0,
+        @"count": @0,
+        @"items": @[],
+        @"error": [NSNull null],
+        @"hasCache": @NO,
+    } mutableCopy];
+}
+
+- (NSMutableDictionary *)stateForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"junk"]) return self.junkState;
+    if ([mode isEqualToString:@"uninstall"]) return self.uninstallState;
+    if ([mode isEqualToString:@"usage"]) return self.usageState;
+    return self.orphanState;
+}
+
+- (NSString *)cachePathForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"junk"]) return JunkCachePath();
+    if ([mode isEqualToString:@"uninstall"]) return UninstallCachePath();
+    if ([mode isEqualToString:@"usage"]) return UsageCachePath();
+    return ScanCachePath();
+}
+
+- (NSMutableDictionary *)loadStateAtPath:(NSString *)path mode:(NSString *)mode {
+    NSMutableDictionary *st = [self defaultStateForMode:mode];
+    NSData *data = [NSData dataWithContentsOfFile:path];
+    if (!data.length) return st;
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    if (![obj isKindOfClass:[NSDictionary class]] || ![obj count]) return st;
+    [st addEntriesFromDictionary:obj];
+    st[@"mode"] = mode;
+    st[@"running"] = @NO;
+    st[@"hasCache"] = @YES;
+    if ([mode isEqualToString:@"junk"]) {
+        st[@"status"] = @"显示上次缓存扫描结果 · 点「重新扫描」更新";
+    } else if ([mode isEqualToString:@"uninstall"]) {
+        st[@"status"] = @"显示上次应用列表 · 点「重新扫描」更新";
+    } else if ([mode isEqualToString:@"usage"]) {
+        st[@"status"] = @"显示上次使用记录 · 点「重新扫描」更新";
+    } else {
+        st[@"status"] = @"显示上次扫描结果 · 点「重新扫描」更新";
+    }
+    return st;
+}
+
+- (void)saveScanCacheForMode:(NSString *)mode {
+    NSMutableDictionary *st = [self stateForMode:mode];
+    if (!st) return;
+    NSMutableDictionary *snap = [st mutableCopy];
+    snap[@"mode"] = mode;
+    snap[@"running"] = @NO;
+    snap[@"hasCache"] = @YES;
+    [snap removeObjectForKey:@"pending"];
+    NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:0 error:NULL];
+    if (data) [data writeToFile:[self cachePathForMode:mode] atomically:YES];
+}
+
+- (void)switchMode:(NSString *)mode {
+    if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"orphan"] &&
+        ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"]) return;
+    if ([mode isEqualToString:self.mode]) return;
+    self.mode = mode;
+    self.state = [self stateForMode:mode];
+}
+
+- (NSArray *)whitelist {
+    NSData *data = [NSData dataWithContentsOfFile:WhitelistPath()];
+    if (!data.length) return @[];
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:[NSArray class]] ? obj : @[];
+}
+
+- (void)writeWhitelist:(NSArray *)list {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:list options:0 error:NULL];
+    if (data) [data writeToFile:WhitelistPath() atomically:YES];
+}
+
+- (NSArray *)readTrashLog {
+    NSData *data = [NSData dataWithContentsOfFile:TrashLogPath()];
+    if (!data.length) return @[];
+    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+    return [obj isKindOfClass:[NSArray class]] ? obj : @[];
+}
+
+- (void)writeTrashLog:(NSArray *)log {
+    NSData *data = [NSJSONSerialization dataWithJSONObject:log options:0 error:NULL];
+    if (data) [data writeToFile:TrashLogPath() atomically:YES];
+}
+
+- (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode {
+    if (!items.count) return nil;
+    NSMutableArray *log = [[self readTrashLog] mutableCopy];
+    NSString *batchId = [NSString stringWithFormat:@"%.0f-%u",
+                         [[NSDate date] timeIntervalSince1970] * 1000,
+                         arc4random_uniform(1000000)];
+    NSDictionary *batch = @{
+        @"id": batchId,
+        @"at": @([[NSDate date] timeIntervalSince1970]),
+        @"mode": mode ?: @"orphan",
+        @"items": items,
+    };
+    [log insertObject:batch atIndex:0];
+    if (log.count > 100) {
+        [log removeObjectsInRange:NSMakeRange(100, log.count - 100)];
+    }
+    [self writeTrashLog:log];
+    return batchId;
+}
+
+- (BOOL)isWhitelistablePath:(NSString *)path {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    if (![self isAllowedPath:path]) return NO;
+    NSString *base = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
+                      stringByResolvingSymlinksInPath];
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    return real.length > base.length + 1 && ![real isEqualToString:base];
+}
+
+- (void)handleTrashInfo:(NSNumber *)ident {
+    [self refreshTrashState];
+    [self reply:ident payload:@{
+        @"ok": @YES,
+        @"count": @(self.lastKnownCount),
+        @"size": @(self.lastKnownSize),
+        @"exact": @(self.trashCountExact),
+        @"needsPermission": @(!self.trashCountExact),
+    }];
+}
+
+- (void)handleEmptyTrash:(NSNumber *)ident {
+    BOOL ok = [self emptyTrashDirectly];
+    [self refreshTrashState];
+    [self reply:ident payload:@{
+        @"ok": @(ok),
+        @"needsPermission": @(!self.trashCountExact),
+        @"count": @(self.lastKnownCount),
+        @"size": @(self.lastKnownSize),
+    }];
+}
+
+- (void)handleHistory:(NSNumber *)ident {
+    NSArray *log = [self readTrashLog];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *batch in log) {
+        if (![batch isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *items = batch[@"items"];
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSDictionary *entry in items) {
+            NSString *p = entry[@"original"];
+            if ([p isKindOfClass:[NSString class]]) [names addObject:p.lastPathComponent];
+        }
+        [out addObject:@{
+            @"id": batch[@"id"] ?: @"",
+            @"at": batch[@"at"] ?: @0,
+            @"mode": batch[@"mode"] ?: @"orphan",
+            @"count": @(items.count),
+            @"names": names,
+            @"undone": @(batch[@"undoneAt"] != nil),
+        }];
+        if (out.count >= 20) break;
+    }
+    [self reply:ident payload:@{@"ok": @YES, @"batches": out}];
+}
+
+- (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident {
+    NSString *action = payload[@"action"];
+    NSString *path = payload[@"path"];
+    NSMutableArray *list = [[self whitelist] mutableCopy];
+
+    if ([action isEqualToString:@"add"]) {
+        if (![self isWhitelistablePath:path]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"路径不在允许范围内"}];
+            return;
+        }
+        NSString *real = [path stringByResolvingSymlinksInPath];
+        if (![list containsObject:real]) [list addObject:real];
+        [self writeWhitelist:list];
+
+        // 立刻从当前结果里拿掉，避免界面还留着已加白的项
+        for (NSMutableDictionary *st in @[self.orphanState, self.junkState]) {
+            NSMutableArray *kept = [NSMutableArray array];
+            for (NSDictionary *item in st[@"items"]) {
+                if (![item[@"path"] isEqualToString:real]) [kept addObject:item];
+            }
+            st[@"items"] = kept;
+            st[@"count"] = @(kept.count);
+        }
+    } else if ([action isEqualToString:@"remove"]) {
+        if ([path isKindOfClass:[NSString class]]) {
+            [list removeObject:path];
+            [list removeObject:[path stringByResolvingSymlinksInPath]];
+        }
+        [self writeWhitelist:list];
+    }
+
+    [self reply:ident payload:@{@"ok": @YES, @"whitelist": list}];
+}
+
+- (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident {
+    if (![batchId isKindOfClass:[NSString class]] || batchId.length == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"缺少批次号"}];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *log = [[self readTrashLog] mutableCopy];
+        NSInteger index = NSNotFound;
+        for (NSInteger i = 0; i < (NSInteger)log.count; i++) {
+            if ([log[i][@"id"] isEqualToString:batchId]) { index = i; break; }
+        }
+        if (index == NSNotFound) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reply:ident payload:@{@"ok": @NO, @"error": @"找不到这条清理记录"}];
+            });
+            return;
+        }
+
+        NSMutableDictionary *batch = [log[index] mutableCopy];
+        if (batch[@"undoneAt"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reply:ident payload:@{@"ok": @NO, @"error": @"这条记录已经撤销过"}];
+            });
+            return;
+        }
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *trashBase = [[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]
+                               stringByResolvingSymlinksInPath];
+        NSMutableArray *results = [NSMutableArray array];
+        NSInteger restored = 0;
+
+        for (NSDictionary *entry in batch[@"items"]) {
+            NSString *original = entry[@"original"];
+            NSString *trashed = entry[@"trashed"];
+            if (![original isKindOfClass:[NSString class]] ||
+                ![trashed isKindOfClass:[NSString class]]) {
+                [results addObject:@{@"path": original ?: @"", @"ok": @NO,
+                                     @"error": @"记录缺少路径"}];
+                continue;
+            }
+            if (![self isAllowedPath:original]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"原路径不在允许范围内"}];
+                continue;
+            }
+            NSString *trashReal = [trashed stringByResolvingSymlinksInPath];
+            if (![trashReal hasPrefix:[trashBase stringByAppendingString:@"/"]]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"废纸篓路径校验失败"}];
+                continue;
+            }
+            if (![fm fileExistsAtPath:trashed]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"废纸篓中已不存在（可能已清空）"}];
+                continue;
+            }
+            if ([fm fileExistsAtPath:original]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"原路径已存在，未覆盖"}];
+                continue;
+            }
+            [fm createDirectoryAtPath:[original stringByDeletingLastPathComponent]
+          withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSError *err = nil;
+            if ([fm moveItemAtPath:trashed toPath:original error:&err]) {
+                restored++;
+                [results addObject:@{@"path": original, @"ok": @YES}];
+            } else {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": err.localizedDescription ?: @"恢复失败"}];
+            }
+        }
+
+        if (restored > 0) {
+            batch[@"undoneAt"] = @([[NSDate date] timeIntervalSince1970]);
+            batch[@"undoneCount"] = @(restored);
+            log[index] = batch;
+            [self writeTrashLog:log];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self reply:ident payload:@{
+                @"ok": @(restored > 0),
+                @"restored": @(restored),
+                @"results": results,
+                @"error": restored > 0 ? [NSNull null] : @"没有文件被恢复",
+            }];
+        });
+    });
+}
+
+/* ---------------- 删除 ---------------- */
+
+- (BOOL)isAllowedPath:(NSString *)path {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *base = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
+                      stringByResolvingSymlinksInPath];
+    if ([real hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
+
+    // 卸载：只允许应用程序包本体（/Applications 与 ~/Applications）
+    if (![real.lowercaseString hasSuffix:@".app"]) return NO;
+    NSString *systemApps = [@"/Applications" stringByAppendingString:@"/"];
+    NSString *userApps = [[[NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]
+                           stringByResolvingSymlinksInPath] stringByAppendingString:@"/"];
+    if (![real hasPrefix:systemApps] && ![real hasPrefix:userApps]) return NO;
+
+    // 绝不把本应用自己移进废纸篓
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [real stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *bid = info[@"CFBundleIdentifier"];
+    if ([bid isKindOfClass:[NSString class]] &&
+        [bid isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)handleTrash:(NSArray *)paths ident:(NSNumber *)ident {
+    if (![paths isKindOfClass:[NSArray class]] || paths.count == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"没有选中项"}];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *out = [self trashPathsSync:paths
+                                            mode:self.scanMode ?: self.mode ?: @"orphan"];
+        NSArray *results = out[@"results"];
+        NSArray *removed = out[@"removed"];
+        NSNumber *batchId = out[@"batchId"];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (removed.count) {
+                NSMutableArray *kept = [NSMutableArray array];
+                for (NSDictionary *item in self.state[@"items"]) {
+                    if (![removed containsObject:item[@"path"]]) [kept addObject:item];
+                }
+                self.state[@"items"] = kept;
+                self.state[@"count"] = @(kept.count);
+                // 自己删的东西不该再弹「刚被删除」提示
+                [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
+                [self saveScanCacheForMode:self.scanMode ?: self.mode ?: @"orphan"];
+            }
+            [self reply:ident payload:@{@"ok": @YES,
+                                        @"results": results,
+                                        @"removed": @(removed.count),
+                                        @"batchId": batchId}];
+            [self updateStatusItem];
+        });
+    });
+}
+
+/* ---------------- 应用图标 ---------------- */
+
+// 按需把 .app 的图标渲染成 64px PNG（data URL）：状态文件里不塞二进制，
+// 前端取回后自己缓存，切回列表时不再请求。
+- (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 ||
+        ![path.lowercaseString hasSuffix:@".app"]) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+    NSString *cached = self.iconCache[path];
+    if (cached.length) {
+        [self reply:ident payload:@{@"ok": @YES, @"dataURL": cached}];
+        return;
+    }
+
+    NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
+    if (!icon) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:64 pixelsHigh:64
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *ctx = rep ? [NSGraphicsContext graphicsContextWithBitmapImageRep:rep] : nil;
+    if (!ctx) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:ctx];
+    [icon drawInRect:NSMakeRect(0, 0, 64, 64)
+            fromRect:NSZeroRect
+           operation:NSCompositingOperationSourceOver
+            fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png.length) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+    NSString *dataURL = [@"data:image/png;base64,"
+        stringByAppendingString:[png base64EncodedStringWithOptions:0]];
+    self.iconCache[path] = dataURL;
+    [self reply:ident payload:@{@"ok": @YES, @"dataURL": dataURL}];
+}
+
+/* ---------------- 卸载 ---------------- */
+
+// 正常退出；超时后再强制结束，避免删掉仍在运行的 .app 后留下孤儿进程
+- (void)quitApplicationWithBundleId:(NSString *)bundleId {
+    if (![bundleId isKindOfClass:[NSString class]] || bundleId.length == 0) return;
+    NSArray *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId];
+    if (!running.count) return;
+    for (NSRunningApplication *app in running) {
+        if (!app.terminated) [app terminate];
+    }
+    if ([self waitUntilAppExits:bundleId timeout:4.0]) return;
+    for (NSRunningApplication *app in
+         [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]) {
+        [app forceTerminate];
+    }
+    [self waitUntilAppExits:bundleId timeout:3.0];
+}
+
+- (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        BOOL alive = NO;
+        for (NSRunningApplication *app in
+             [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]) {
+            if (!app.terminated) { alive = YES; break; }
+        }
+        if (!alive) return YES;
+        usleep(120 * 1000);
+    }
+    return NO;
+}
+
+- (void)handleUninstall:(NSDictionary *)payload ident:(NSNumber *)ident {
+    NSString *appPath = payload[@"appPath"];
+    NSString *bundleId = payload[@"bundleId"];
+    NSArray *rawExtras = payload[@"paths"];
+
+    if (![appPath isKindOfClass:[NSString class]] || appPath.length == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"缺少应用路径"}];
+        return;
+    }
+    if (![appPath.lowercaseString hasSuffix:@".app"]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"只能卸载 .app 应用包"}];
+        return;
+    }
+    if (![self isAllowedPath:appPath]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"这个位置的应用不允许卸载"}];
+        return;
+    }
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [appPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *realBid = info[@"CFBundleIdentifier"];
+    if (![realBid isKindOfClass:[NSString class]]) realBid = @"";
+    if ([realBid.lowercaseString hasPrefix:@"com.apple."]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"系统应用不允许卸载"}];
+        return;
+    }
+    if ([bundleId isKindOfClass:[NSString class]] && bundleId.length &&
+        ![realBid isEqualToString:bundleId]) {
+        [self reply:ident payload:@{@"ok": @NO,
+                                    @"error": @"应用信息已变化，请重新扫描后再试"}];
+        return;
+    }
+
+    NSMutableArray *paths = [NSMutableArray arrayWithObject:appPath];
+    if ([rawExtras isKindOfClass:[NSArray class]]) {
+        for (id p in rawExtras) {
+            if (![p isKindOfClass:[NSString class]] || ![(NSString *)p length]) continue;
+            if ([p isEqualToString:appPath]) continue;
+            [paths addObject:p];
+        }
+    }
+
+    NSString *quitBid = realBid;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self quitApplicationWithBundleId:quitBid];
+        NSDictionary *out = [self trashPathsSync:paths mode:@"uninstall"];
+        NSArray *removed = out[@"removed"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([removed containsObject:appPath]) {
+                NSMutableArray *kept = [NSMutableArray array];
+                for (NSDictionary *item in self.uninstallState[@"items"]) {
+                    if (![removed containsObject:item[@"path"]]) [kept addObject:item];
+                }
+                self.uninstallState[@"items"] = kept;
+                self.uninstallState[@"count"] = @(kept.count);
+                [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
+                [self saveScanCacheForMode:@"uninstall"];
+            }
+            [self reply:ident payload:@{
+                @"ok": @YES,
+                @"results": out[@"results"],
+                @"removed": @(removed.count),
+                @"batchId": out[@"batchId"],
+                @"appRemoved": @([removed containsObject:appPath]),
+            }];
+            [self updateStatusItem];
+            [self refreshTrashState];
+        });
+    });
+}
+
+- (void)handleReveal:(NSString *)path ident:(NSNumber *)ident {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"路径不存在"}];
+        return;
+    }
+    // 原生 Finder 定位，不经过 open 命令，无需额外授权
+    [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
+    [self reply:ident payload:@{@"ok": @YES}];
+}
+
+@end
+
+int main(int argc, const char *argv[]) {
+    @autoreleasepool {
+        // --trash-changed：兼容旧的 WatchPaths 兜底，只处理事件并退出
+        // --background：后台常驻，不显示主窗口，只保留菜单栏入口
+        for (int i = 1; i < argc; i++) {
+            if (strcmp(argv[i], "--trash-changed") == 0) {
+                HandleTrashChanged();
+                return 0;
+            }
+            if (strcmp(argv[i], "--background") == 0) gBackgroundMode = YES;
+        }
+
+        NSApplication *app = [NSApplication sharedApplication];
+        // 只做菜单栏应用：不占 Dock，主窗口按需从菜单栏打开
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        AppController *controller = [[AppController alloc] init];
+        app.delegate = controller;
+        [app run];
+    }
+    return 0;
+}

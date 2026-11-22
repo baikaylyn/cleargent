@@ -1,0 +1,134 @@
+#!/bin/bash
+# 编译并组装 ClearGent.app，安装到 /Applications，并注册「废纸篓监控」登录项
+set -e
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+APP="$DIR/ClearGent.app"          # 构建产物（项目内）
+DEST="/Applications/ClearGent.app" # 实际使用位置（路径稳定，无空格）
+BIN="$DEST/Contents/MacOS/ClearGent"
+AGENT="$HOME/Library/LaunchAgents/com.wilkins.cleargent.trash.plist"
+OLD_AGENT="$HOME/Library/LaunchAgents/com.wilkins.agentclear.trash.plist"
+
+echo "==> 停止正在运行的主程序实例"
+MAIN="/Applications/ClearGent.app/Contents/MacOS/ClearGent"
+LEGACY_MAIN="/Applications/ClearGent.app/Contents/MacOS/AgentClear"
+pkill -f "^$MAIN" 2>/dev/null || true
+pkill -f "^$LEGACY_MAIN" 2>/dev/null || true
+# 等进程真正退出，避免运行中的包被系统挪进废纸篓；只精确匹配主程序，
+# 不会误杀工作区里那个同名的菜单栏常驻进程
+for _ in $(seq 1 40); do
+    pgrep -f "^$MAIN" >/dev/null 2>&1 || pgrep -f "^$LEGACY_MAIN" >/dev/null 2>&1 || break
+    sleep 0.2
+done
+pkill -9 -f "^$MAIN" 2>/dev/null || true
+pkill -9 -f "^$LEGACY_MAIN" 2>/dev/null || true
+sleep 0.3
+
+echo "==> 编译原生外壳"
+mkdir -p "$DIR/build"
+clang -fobjc-arc -O2 -mmacosx-version-min=11.0 \
+      -framework Cocoa -framework WebKit -framework CoreServices -framework QuartzCore \
+      "$DIR/src/main.m" -o "$DIR/build/ClearGent"
+
+echo "==> 生成图标"
+mkdir -p "$DIR/build"
+clang -fobjc-arc -O2 -mmacosx-version-min=11.0 -framework Cocoa \
+      "$DIR/tools/makeicon.m" -o "$DIR/build/makeicon"
+rm -rf "$DIR/build/AppIcon.iconset"
+mkdir -p "$DIR/build/AppIcon.iconset"
+for s in 16 32 64 128 256 512 1024; do
+    "$DIR/build/makeicon" "$DIR/build/AppIcon.iconset/tmp-$s.png" "$s" >/dev/null
+done
+cd "$DIR/build/AppIcon.iconset"
+cp tmp-16.png   icon_16x16.png;      cp tmp-32.png  icon_16x16@2x.png
+cp tmp-32.png   icon_32x32.png;      cp tmp-64.png  icon_32x32@2x.png
+cp tmp-128.png  icon_128x128.png;    cp tmp-256.png icon_128x128@2x.png
+cp tmp-256.png  icon_256x256.png;    cp tmp-512.png icon_256x256@2x.png
+cp tmp-512.png  icon_512x512.png;    cp tmp-1024.png icon_512x512@2x.png
+rm -f tmp-*.png
+cd "$DIR"
+iconutil -c icns "$DIR/build/AppIcon.iconset" -o "$DIR/build/AppIcon.icns"
+
+echo "==> 组装应用包"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$DIR/build/ClearGent" "$APP/Contents/MacOS/ClearGent"
+cp "$DIR/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
+cp -R "$DIR/app" "$APP/Contents/Resources/app"
+cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
+printf 'APPL????' > "$APP/Contents/PkgInfo"
+
+echo "==> 清理缓存文件"
+find "$APP" -name "__pycache__" -type d -exec rm -rf {} + 2>/dev/null || true
+find "$APP" -name "*.pyc" -delete 2>/dev/null || true
+
+# 固定身份签名：ad-hoc 签名每次构建 cdhash 都会变，会让 TCC（完全磁盘访问等）
+# 已授权项失效。用本地证书签名后，指定要求只依赖 bundle id + 证书，重建不再掉权限。
+SIGN_ID="AgentClear Local Signing"
+echo "==> 本地签名"
+if security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_ID"; then
+    codesign --force --sign "$SIGN_ID" --identifier com.wilkins.agentclear "$APP" \
+        || { echo "   固定签名失败，回退 ad-hoc"; codesign --force --sign - "$APP"; }
+    echo "   已用 $SIGN_ID 签名"
+else
+    codesign --force --sign - "$APP" 2>/dev/null || echo "   (签名跳过)"
+    echo "   未找到 $SIGN_ID，使用 ad-hoc（TCC 授权会在重建后失效）"
+fi
+
+echo "==> 安装到 /Applications"
+# 先把旧包 mv 走再拷新的：直接 rm -rf 会被安全机制拦成废纸篓残影
+OLD_DEST="$(mktemp -d "${TMPDIR:-/tmp}/cleargent-old.XXXXXX")"
+if [ -d "$DEST" ]; then
+    mv "$DEST" "$OLD_DEST/old.app" 2>/dev/null || true
+fi
+cp -R "$APP" "$DEST"
+rm -rf "$OLD_DEST" 2>/dev/null || true
+
+echo "==> 安装后台常驻服务（登录自启 + 进程保活）"
+# 旧名服务先彻底卸载，避免两份实例同时常驻
+launchctl bootout "gui/$(id -u)/com.wilkins.agentclear.trash" 2>/dev/null || true
+launchctl bootout "gui/$(id -u)/com.wilkins.cleargent.trash" 2>/dev/null || true
+rm -f "$OLD_AGENT"
+mkdir -p "$HOME/Library/LaunchAgents"
+cat > "$AGENT" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.wilkins.cleargent.trash</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>$BIN</string>
+		<string>--background</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
+	<key>StandardOutPath</key>
+	<string>$HOME/Library/Logs/ClearGent.log</string>
+	<key>StandardErrorPath</key>
+	<string>$HOME/Library/Logs/ClearGent.log</string>
+</dict>
+</plist>
+PLIST
+LABEL="com.wilkins.cleargent.trash"
+if launchctl bootstrap "gui/$(id -u)" "$AGENT" 2>/dev/null \
+   || launchctl load "$AGENT" 2>/dev/null; then
+    # 让 launchd 独占实例。不要再用 open 启动第二份，
+    # 否则单实例检测会让服务以 code 0 反复退出、KeepAlive 一直重调度。
+    launchctl kickstart -k "gui/$(id -u)/$LABEL" >/dev/null 2>&1 || true
+else
+    echo "   (当前会话无法注册；配置已就位，下次登录自动生效)"
+    echo "==> 当前会话直接拉起后台实例"
+    if ! pgrep -f "^$MAIN" >/dev/null 2>&1; then
+        open -a "$DEST" --args --background >/dev/null 2>&1 || true
+    fi
+fi
+
+echo "==> 完成: $DEST"
