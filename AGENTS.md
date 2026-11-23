@@ -30,10 +30,12 @@ macOS 卸载残留扫描工具。核心不是「删得快」，而是先解释�
 ./make-dmg.sh                 # 打包 DMG（产物 build/ClearGent-1.1.dmg）
 ```
 
-## 当前状态
+## 当前状态（2026-11-23）
 
 - 版本 1.1，已安装并后台运行（2026-11-15 构建），DMG 201 KB
 - 主界面、原生外壳、菜单栏常驻、后台服务均已完成
+- 未完成：**未公证**；无完全磁盘访问权限时 `~/.Trash` 只能按事件流估算
+- 本机 CommandLineTools 残留导致 `swiftc` 编译失败，外壳已改用 clang 编 Objective-C 绕过
 
 ## 注意事项
 
@@ -44,8 +46,10 @@ macOS 卸载残留扫描工具。核心不是「删得快」，而是先解释�
 
 ## 最近变更
 
+- 2026-11-23 回写总账：补未公证、权限限制与 swiftc 问题
 - 2026-11-22 建立本文件
 
-## 远程
+## GitHub 同步
 
-`git@github.com:baikaylyn/cleargent.git`
+- 远程：`git@github.com:baikaylyn/cleargent.git`（**公开**）
+- 最近同步：2026-11-23 首次推送 AGENTS.md；最新提交以 `git log -1` 为准
