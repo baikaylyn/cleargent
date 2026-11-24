@@ -32,22 +32,36 @@ clang -fobjc-arc -O2 -mmacosx-version-min=11.0 \
 
 echo "==> 生成图标"
 mkdir -p "$DIR/build"
-clang -fobjc-arc -O2 -mmacosx-version-min=11.0 -framework Cocoa \
-      "$DIR/tools/makeicon.m" -o "$DIR/build/makeicon"
-rm -rf "$DIR/build/AppIcon.iconset"
-mkdir -p "$DIR/build/AppIcon.iconset"
-for s in 16 32 64 128 256 512 1024; do
-    "$DIR/build/makeicon" "$DIR/build/AppIcon.iconset/tmp-$s.png" "$s" >/dev/null
-done
-cd "$DIR/build/AppIcon.iconset"
-cp tmp-16.png   icon_16x16.png;      cp tmp-32.png  icon_16x16@2x.png
-cp tmp-32.png   icon_32x32.png;      cp tmp-64.png  icon_32x32@2x.png
-cp tmp-128.png  icon_128x128.png;    cp tmp-256.png icon_128x128@2x.png
-cp tmp-256.png  icon_256x256.png;    cp tmp-512.png icon_256x256@2x.png
-cp tmp-512.png  icon_512x512.png;    cp tmp-1024.png icon_512x512@2x.png
-rm -f tmp-*.png
-cd "$DIR"
-iconutil -c icns "$DIR/build/AppIcon.iconset" -o "$DIR/build/AppIcon.icns"
+# 首选深色玻璃家族版图标（与 HolderGent / UcGent / MonitorGent / WorkGent / TockGent 同风格）。
+# 需要 python3 + Pillow；环境不满足时回退到旧的 ObjC 生成器，保证构建不中断。
+ICON_OK=0
+if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
+    if python3 "$DIR/tools/make_icon.py"; then
+        ICON_OK=1
+    else
+        echo "   (深色玻璃图标生成失败，回退旧版生成器)"
+    fi
+else
+    echo "   (缺少 python3/Pillow，回退旧版生成器)"
+fi
+if [ "$ICON_OK" -ne 1 ]; then
+    clang -fobjc-arc -O2 -mmacosx-version-min=11.0 -framework Cocoa \
+          "$DIR/tools/makeicon.m" -o "$DIR/build/makeicon"
+    rm -rf "$DIR/build/AppIcon.iconset"
+    mkdir -p "$DIR/build/AppIcon.iconset"
+    for s in 16 32 64 128 256 512 1024; do
+        "$DIR/build/makeicon" "$DIR/build/AppIcon.iconset/tmp-$s.png" "$s" >/dev/null
+    done
+    cd "$DIR/build/AppIcon.iconset"
+    cp tmp-16.png   icon_16x16.png;      cp tmp-32.png  icon_16x16@2x.png
+    cp tmp-32.png   icon_32x32.png;      cp tmp-64.png  icon_32x32@2x.png
+    cp tmp-128.png  icon_128x128.png;    cp tmp-256.png icon_128x128@2x.png
+    cp tmp-256.png  icon_256x256.png;    cp tmp-512.png icon_256x256@2x.png
+    cp tmp-512.png  icon_512x512.png;    cp tmp-1024.png icon_512x512@2x.png
+    rm -f tmp-*.png
+    cd "$DIR"
+    iconutil -c icns "$DIR/build/AppIcon.iconset" -o "$DIR/build/AppIcon.icns"
+fi
 
 echo "==> 组装应用包"
 rm -rf "$APP"
