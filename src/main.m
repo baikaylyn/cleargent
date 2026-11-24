@@ -127,6 +127,11 @@ static NSString *MimeForPath(NSString *path) {
 @property (nonatomic, strong) NSMutableDictionary *trashHistory;
 @property (nonatomic, assign) NSTimeInterval lastTrashSampleAt;
 @property (nonatomic, assign) BOOL initialScanStarted;
+// 菜单栏动态化：状态项图标 + 菜单里的状态行
+@property (nonatomic, strong) id statusGlyph;             // ACStatusGlyph
+@property (nonatomic, strong) id headerView;              // ACMenuHeaderView
+@property (nonatomic, strong) NSTimer *animTimer;         // 动画时钟
+@property (nonatomic, assign) NSTimeInterval animClock;
 // 左上角废纸篓悬浮窗
 @property (nonatomic, strong) NSPanel *trashWidget;
 @property (nonatomic, strong) NSTextField *widgetSub;
@@ -349,6 +354,241 @@ static void HandleTrashChanged(void) {
 }
 @end
 
+/* ---------------- 菜单栏动态图标 ---------------- */
+
+// 菜单栏只有 18pt，装不下装饰。整套画法只留三层：
+// 单色轮廓（桶）+ 青色液位（可清理量）+ 一圈呼吸辉光（有东西可清时亮起）。
+// 扫描中另有一道细线掠过桶身——静止时整枚图标是安静的，不打扰。
+//
+// NSStatusBarButton 按 18pt 点尺寸调用 drawInRect:，直接画贝塞尔路径就能拿到
+// Retina 清晰度，不必自建 2x 位图。
+
+static const CGFloat kGlyphSize = 18.0;
+static const CGRect kGlyphBody = {{4.30, 1.70}, {9.40, 10.60}};
+static const CGRect kGlyphLid = {{2.10, 12.40}, {13.80, 1.80}};
+
+// 与应用图标同一套强调色
+static NSColor *GlyphTeal(void) {
+    return [NSColor colorWithSRGBRed:56.0 / 255.0 green:205.0 / 255.0 blue:191.0 / 255.0 alpha:1.0];
+}
+static NSColor *GlyphTealBright(void) {
+    return [NSColor colorWithSRGBRed:96.0 / 255.0 green:234.0 / 255.0 blue:220.0 / 255.0 alpha:1.0];
+}
+static NSColor *GlyphTealDeep(void) {
+    return [NSColor colorWithSRGBRed:22.0 / 255.0 green:140.0 / 255.0 blue:131.0 / 255.0 alpha:1.0];
+}
+
+@interface ACStatusGlyph : NSImage
+@property (nonatomic, assign) double fillRatio;      // 桶内液位 0..1（可清理量）
+@property (nonatomic, assign) BOOL cleanable;        // 有可清理项 → 呼吸辉光
+@property (nonatomic, assign) BOOL scanning;         // 扫描中 → 掠过细线
+@property (nonatomic, assign) BOOL menuOpen;         // 菜单展开 → 跟随系统反色
+@property (nonatomic, assign) NSTimeInterval clock;  // 动画时钟（秒）
+@end
+
+@implementation ACStatusGlyph
+
+// 菜单展开时系统会给状态项垫一块高亮底，模板图会自动反色；自绘的图不会，
+// 得自己跟着外观翻一次色，否则深色菜单栏里图标会糊进底色。
+- (NSColor *)monoColor {
+    if (!self.menuOpen) return [NSColor labelColor];
+    NSAppearance *ap = [NSAppearance currentDrawingAppearance] ?: [NSApp effectiveAppearance];
+    NSAppearanceName name = [ap bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
+    BOOL dark = [name isEqualToString:NSAppearanceNameDarkAqua];
+    return dark ? [NSColor colorWithWhite:0.13 alpha:1.0] : [NSColor whiteColor];
+}
+
+- (NSBezierPath *)bodyPath {
+    return [NSBezierPath bezierPathWithRoundedRect:kGlyphBody xRadius:2.4 yRadius:2.4];
+}
+
+// 液体裁在桶身内侧，不能压到描边上
+- (NSBezierPath *)innerBodyPath {
+    return [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(kGlyphBody, 1.05, 1.05)
+                                           xRadius:1.7 yRadius:1.7];
+}
+
+- (NSBezierPath *)lidPath {
+    return [NSBezierPath bezierPathWithRoundedRect:kGlyphLid xRadius:0.9 yRadius:0.9];
+}
+
+// 提手是一段拱，不是方块——方块会显得笨重
+- (NSBezierPath *)handlePath {
+    NSBezierPath *p = [NSBezierPath bezierPath];
+    [p moveToPoint:NSMakePoint(7.05, 14.35)];
+    [p curveToPoint:NSMakePoint(10.95, 14.35)
+       controlPoint1:NSMakePoint(7.05, 16.75)
+       controlPoint2:NSMakePoint(10.95, 16.75)];
+    return p;
+}
+
+// 呼吸辉光：径向渐变，比阴影干净，不会糊成一团
+- (void)drawHalo {
+    double breath = 0.5 + 0.5 * sin(2.0 * M_PI * self.clock / 2.8);
+    CGFloat intensity = (self.cleanable ? 0.18 + 0.24 * breath : 0.0)
+                      + (self.scanning ? 0.14 : 0.0);
+    if (intensity <= 0.01) return;
+
+    CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    NSArray *cols = @[(id)[GlyphTeal() colorWithAlphaComponent:intensity].CGColor,
+                      (id)[GlyphTeal() colorWithAlphaComponent:0.0].CGColor];
+    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)cols, NULL);
+    CGContextDrawRadialGradient(ctx, grad, CGPointMake(9.0, 8.3), 0,
+                                CGPointMake(9.0, 8.3), 10.0,
+                                kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+    CGGradientRelease(grad);
+    CGColorSpaceRelease(space);
+}
+
+// 桶内液位：波浪面 + 竖向渐变 + 一道亮的弯月线
+- (void)drawLiquid {
+    if (self.fillRatio <= 0.002) return;
+    NSRect inner = NSInsetRect(kGlyphBody, 1.05, 1.05);
+    CGFloat baseY = NSMinY(inner) + 0.35;
+    CGFloat topY = NSMaxY(inner) - 0.35;
+    CGFloat surface = baseY + (topY - baseY) * (CGFloat)self.fillRatio;
+    CGFloat amp = self.scanning ? 0.60 : 0.40;
+    CGFloat waveLen = 7.0;
+    double phase = 2.0 * M_PI * (self.clock / 3.6);
+
+    NSBezierPath *liquid = [NSBezierPath bezierPath];
+    NSBezierPath *top = [NSBezierPath bezierPath];
+    const int steps = 26;
+    for (int i = 0; i <= steps; i++) {
+        CGFloat x = NSMinX(inner) + (NSMaxX(inner) - NSMinX(inner)) * i / (CGFloat)steps;
+        CGFloat y = surface + amp * sin(2.0 * M_PI * (x - NSMinX(inner)) / waveLen + phase);
+        NSPoint pt = NSMakePoint(x, y);
+        if (i == 0) [liquid moveToPoint:NSMakePoint(x, baseY)];
+        [liquid lineToPoint:pt];
+        if (i == 0) [top moveToPoint:pt]; else [top lineToPoint:pt];
+    }
+    [liquid lineToPoint:NSMakePoint(NSMaxX(inner), baseY)];
+    [liquid closePath];
+
+    CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+    CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+    NSArray *cols = @[(id)GlyphTealBright().CGColor, (id)GlyphTealDeep().CGColor];
+    CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)cols, NULL);
+
+    [NSGraphicsContext saveGraphicsState];
+    [[self innerBodyPath] addClip];
+    [liquid addClip];
+    CGContextDrawLinearGradient(ctx, grad, CGPointMake(0, surface), CGPointMake(0, baseY),
+                                 kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+    [NSGraphicsContext restoreGraphicsState];
+
+    // 弯月线：液面上一道亮边，玻璃感的关键
+    top.lineWidth = 0.7;
+    top.lineJoinStyle = NSLineJoinStyleRound;
+    [[GlyphTealBright() colorWithAlphaComponent:0.95] setStroke];
+    [top stroke];
+
+    CGGradientRelease(grad);
+    CGColorSpaceRelease(space);
+}
+
+// 扫描时一道细亮线掠过桶身
+- (void)drawSweep {
+    if (!self.scanning) return;
+    NSRect inner = NSInsetRect(kGlyphBody, 1.05, 1.05);
+    double t = fmod(self.clock / 1.5, 1.0);
+    CGFloat y = NSMaxY(inner) - t * inner.size.height;
+
+    [NSGraphicsContext saveGraphicsState];
+    [[self innerBodyPath] addClip];
+    NSShadow *glow = [[NSShadow alloc] init];
+    glow.shadowColor = [GlyphTealBright() colorWithAlphaComponent:0.9];
+    glow.shadowBlurRadius = 3.0;
+    glow.shadowOffset = NSMakeSize(0, 0);
+    [NSGraphicsContext saveGraphicsState];
+    [glow set];
+    [[GlyphTealBright() colorWithAlphaComponent:0.95] setFill];
+    NSRectFill(NSMakeRect(NSMinX(inner), y - 0.35, inner.size.width, 0.7));
+    [NSGraphicsContext restoreGraphicsState];
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+- (void)drawInRect:(NSRect)rect {
+    [NSGraphicsContext saveGraphicsState];
+    NSAffineTransform *t = [NSAffineTransform transform];
+    [t translateXBy:rect.origin.x yBy:rect.origin.y];
+    [t concat];
+    // 辉光是径向渐变，必须切在 18pt 以内，否则会糊到图标旁边的文字上
+    NSRectClip(NSMakeRect(0, 0, kGlyphSize, kGlyphSize));
+
+    [self drawHalo];
+    [self drawLiquid];
+    [self drawSweep];
+
+    NSColor *mono = [self monoColor];
+    [mono setStroke];
+    NSBezierPath *b = [self bodyPath];
+    b.lineWidth = 1.15;
+    [b stroke];
+    NSBezierPath *l = [self lidPath];
+    l.lineWidth = 1.05;
+    [l stroke];
+    NSBezierPath *h = [self handlePath];
+    h.lineWidth = 1.05;
+    h.lineCapStyle = NSLineCapStyleRound;
+    [h stroke];
+
+    [NSGraphicsContext restoreGraphicsState];
+}
+
+@end
+
+/* ---------------- 菜单里的状态行 ---------------- */
+
+// 原来是一行纯文字。改成「一颗会呼吸的圆点 + 文字」：
+// 扫描时圆点脉冲、平时常亮、一切干净时暗掉——不点开菜单也知道系统在干什么。
+
+@interface ACMenuHeaderView : NSView
+@property (nonatomic, copy) NSString *text;
+@property (nonatomic, assign) BOOL cleanable;
+@property (nonatomic, assign) BOOL scanning;
+@property (nonatomic, assign) NSTimeInterval clock;
+@end
+
+@implementation ACMenuHeaderView
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = self.bounds;
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor labelColor],
+    };
+
+    double breath = 0.5 + 0.5 * sin(2.0 * M_PI * self.clock / 2.0);
+    BOOL dim = !self.cleanable && !self.scanning;
+    CGFloat dotR = self.scanning ? (3.1 + 1.1 * breath) : 3.4;
+    NSRect dot = NSMakeRect(3.0, NSMidY(b) - dotR, dotR * 2, dotR * 2);
+    NSBezierPath *dotPath = [NSBezierPath bezierPathWithOvalInRect:dot];
+
+    if (dim) {
+        [[NSColor tertiaryLabelColor] setFill];
+        [dotPath fill];
+    } else {
+        NSShadow *glow = [[NSShadow alloc] init];
+        glow.shadowColor = [GlyphTeal() colorWithAlphaComponent:
+                            self.scanning ? (0.30 + 0.40 * breath) : 0.30];
+        glow.shadowBlurRadius = self.scanning ? (3.0 + 2.2 * breath) : 3.0;
+        glow.shadowOffset = NSMakeSize(0, 0);
+        [NSGraphicsContext saveGraphicsState];
+        [glow set];
+        [GlyphTeal() setFill];
+        [dotPath fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
+
+    NSString *t = self.text ?: @"";
+    NSSize ts = [t sizeWithAttributes:attrs];
+    [t drawAtPoint:NSMakePoint(16, NSMidY(b) - ts.height / 2 - 1) withAttributes:attrs];
+}
+
+@end
+
 /* ---------------- 废纸篓趋势小折线 ---------------- */
 
 // 菜单里的自绘折线：面积 + 折线 + 末点，一眼看出"在涨还是在清"。
@@ -357,6 +597,7 @@ static void HandleTrashChanged(void) {
 @property (nonatomic, copy) NSArray<NSNumber *> *values;
 @property (nonatomic, copy) NSString *headline;
 @property (nonatomic, copy) NSString *trailing;
+@property (nonatomic, assign) NSTimeInterval clock;
 @end
 
 @implementation ACSparklineView
@@ -374,11 +615,24 @@ static void HandleTrashChanged(void) {
         NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
     };
 
-    [self.headline drawAtPoint:NSMakePoint(12, 2) withAttributes:hAttrs];
-    NSSize ts = [self.trailing sizeWithAttributes:tAttrs];
-    [self.trailing drawAtPoint:NSMakePoint(NSMaxX(b) - 12 - ts.width, 3) withAttributes:tAttrs];
+    // 玻璃卡片底：菜单本身是半透明材质，图表得有一块自己的落点，
+    // 否则折线像浮在菜单里的一张贴纸。用 labelColor 而非白色，深浅两种菜单都成立。
+    NSRect card = NSInsetRect(b, 6, 4);
+    NSBezierPath *cardPath = [NSBezierPath bezierPathWithRoundedRect:card xRadius:10 yRadius:10];
+    NSGradient *cardFill = [[NSGradient alloc] initWithColors:@[
+        [[NSColor labelColor] colorWithAlphaComponent:0.055],
+        [[NSColor labelColor] colorWithAlphaComponent:0.016],
+    ]];
+    [cardFill drawInBezierPath:cardPath angle:90];
+    [[[NSColor labelColor] colorWithAlphaComponent:0.10] setStroke];
+    cardPath.lineWidth = 1.0;
+    [cardPath stroke];
 
-    NSRect plot = NSMakeRect(12, 20, b.size.width - 24, b.size.height - 28);
+    [self.headline drawAtPoint:NSMakePoint(16, 10) withAttributes:hAttrs];
+    NSSize ts = [self.trailing sizeWithAttributes:tAttrs];
+    [self.trailing drawAtPoint:NSMakePoint(NSMaxX(b) - 16 - ts.width, 11) withAttributes:tAttrs];
+
+    NSRect plot = NSMakeRect(16, 26, b.size.width - 32, b.size.height - 36);
     NSArray *vals = self.values ?: @[];
 
     if (vals.count < 2) {
@@ -471,9 +725,11 @@ static void HandleTrashChanged(void) {
         [seg stroke];
     }
 
-    // 末点：光晕 + 实心核 + 一点白高光，像真的亮着
-    NSRect halo = NSMakeRect(lastPoint.x - 5.5, lastPoint.y - 5.5, 11, 11);
-    [[blue colorWithAlphaComponent:0.25] setFill];
+    // 末点：光晕 + 实心核 + 一点白高光，像真的亮着；光晕会呼吸
+    double beat = 0.5 + 0.5 * sin(2.0 * M_PI * self.clock / 2.6);
+    CGFloat haloR = 5.5 + 1.4 * beat;
+    NSRect halo = NSMakeRect(lastPoint.x - haloR, lastPoint.y - haloR, haloR * 2, haloR * 2);
+    [[blue colorWithAlphaComponent:0.18 + 0.16 * beat] setFill];
     [[NSBezierPath bezierPathWithOvalInRect:halo] fill];
     NSRect core = NSMakeRect(lastPoint.x - 3, lastPoint.y - 3, 6, 6);
     [violet setFill];
@@ -481,6 +737,63 @@ static void HandleTrashChanged(void) {
     NSRect spec = NSMakeRect(lastPoint.x - 1.1, lastPoint.y - 1.1, 2.2, 2.2);
     [[NSColor whiteColor] setFill];
     [[NSBezierPath bezierPathWithOvalInRect:spec] fill];
+
+    // 一束光沿着曲线巡游。裁一个平移的窗口把主线重描一遍——但硬边会看出矩形切口，
+    // 所以改成「把描边形状当裁剪区、再横着铺一条透明→亮→透明的渐变」，尾巴就是软的。
+    // NSBezierPath 的 CGPath 属性要 macOS 14，部署目标是 11，所以折线自己用 CGPath 拼。
+    if (points.count >= 2) {
+        double t = fmod(self.clock / 5.0, 1.0);
+        CGFloat winW = 56.0;
+        CGFloat winCenter = NSMinX(plot) + winW / 2
+            + t * (plot.size.width - winW);
+        NSRect win = NSMakeRect(winCenter - winW / 2, NSMinY(plot) - 8,
+                                winW, plot.size.height + 16);
+
+        CGMutablePathRef cp = CGPathCreateMutable();
+        for (NSUInteger i = 0; i < points.count; i++) {
+            NSPoint pt = points[i].pointValue;
+            if (i == 0) CGPathMoveToPoint(cp, NULL, pt.x, pt.y);
+            else CGPathAddLineToPoint(cp, NULL, pt.x, pt.y);
+        }
+        CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
+        CGContextSaveGState(ctx);
+        CGContextClipToRect(ctx, win);
+        CGContextAddPath(ctx, cp);
+        CGContextSetLineWidth(ctx, 2.4);
+        CGContextSetLineCap(ctx, kCGLineCapRound);
+        CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        CGContextClip(ctx);                       // 裁成描边本身的形状
+        CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
+        CGFloat comps[8] = {0.78, 0.93, 1.0, 0.0,
+                             0.93, 0.98, 1.0, 0.95,
+                             0.78, 0.93, 1.0, 0.0};
+        CGFloat locs[2] = {0.0, 1.0};
+        CGGradientRef comet = CGGradientCreateWithColorComponents(space, comps, locs, 2);
+        CGContextDrawLinearGradient(ctx, comet,
+                                    CGPointMake(NSMinX(win), 0), CGPointMake(NSMaxX(win), 0),
+                                    kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
+        CGGradientRelease(comet);
+        CGColorSpaceRelease(space);
+        CGContextRestoreGState(ctx);
+        CGPathRelease(cp);
+
+        // 光点：在折线点之间插值出来的当前位置
+        double pos = t * (points.count - 1);
+        NSUInteger idx = MIN(points.count - 2, (NSUInteger)pos);
+        double frac = pos - (double)idx;
+        NSPoint a = points[idx].pointValue;
+        NSPoint c = points[idx + 1].pointValue;
+        NSPoint p = NSMakePoint(a.x + (c.x - a.x) * frac, a.y + (c.y - a.y) * frac);
+        NSShadow *spark = [[NSShadow alloc] init];
+        spark.shadowColor = [[NSColor whiteColor] colorWithAlphaComponent:0.85];
+        spark.shadowBlurRadius = 5.0;
+        spark.shadowOffset = NSMakeSize(0, 0);
+        [NSGraphicsContext saveGraphicsState];
+        [spark set];
+        [[NSColor colorWithSRGBRed:0.88 green:0.97 blue:1.0 alpha:0.95] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:NSMakeRect(p.x - 2.1, p.y - 2.1, 4.2, 4.2)] fill];
+        [NSGraphicsContext restoreGraphicsState];
+    }
 }
 
 @end
@@ -609,55 +922,26 @@ static void NotifyLog(NSString *fmt, ...) {
 
 /* ---------------- 菜单栏：缓存总量 + 一键清理 ---------------- */
 
-// 与应用图标同一套语言：纯黑剪影 + 透明镂空，template 模式自动适配深浅色菜单栏
-static NSImage *MenuBarIcon(void) {
-    CGFloat s = 18.0;
-    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(s, s)];
-    [img lockFocus];
-
-    NSBezierPath *body = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(4.0, 1.8, 10.0, 11.0)
-                                                       xRadius:2.3 yRadius:2.3];
-    NSBezierPath *lid = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(2.2, 12.4, 13.6, 2.3)
-                                                      xRadius:1.15 yRadius:1.15];
-    NSBezierPath *handle = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(6.9, 14.4, 4.2, 2.4)
-                                                         xRadius:1.2 yRadius:1.2];
-    [[NSColor blackColor] setFill];
-    [body fill];
-    [lid fill];
-    [handle fill];
-
-    // 两条镂空槽
-    [NSGraphicsContext currentContext].compositingOperation =
-        NSCompositingOperationDestinationOut;
-    NSBezierPath *slit1 = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(7.1, 4.2, 1.5, 6.0)
-                                                        xRadius:0.75 yRadius:0.75];
-    NSBezierPath *slit2 = [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(9.9, 4.2, 1.5, 6.0)
-                                                        xRadius:0.75 yRadius:0.75];
-    [[NSColor blackColor] setFill];
-    [slit1 fill];
-    [slit2 fill];
-    [NSGraphicsContext currentContext].compositingOperation =
-        NSCompositingOperationSourceOver;
-
-    [img unlockFocus];
-    img.template = YES;
-    return img;
-}
-
 - (void)setupStatusItem {
     self.statusItem = [[NSStatusBar systemStatusBar]
         statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
-    button.image = MenuBarIcon();
+    ACStatusGlyph *glyph = [[ACStatusGlyph alloc] initWithSize:NSMakeSize(18.0, 18.0)];
+    self.statusGlyph = glyph;
+    button.image = glyph;
     button.imagePosition = NSImageLeft;
     button.imageScaling = NSImageScaleNone;
     button.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
 
     NSMenu *menu = [[NSMenu alloc] init];
 
+    // 状态行：呼吸圆点 + 文字
+    ACMenuHeaderView *header = [[ACMenuHeaderView alloc] initWithFrame:NSMakeRect(0, 0, 264, 24)];
+    self.headerView = header;
     self.cleanHeader = [[NSMenuItem alloc] initWithTitle:@"正在统计…"
                                                   action:nil keyEquivalent:@""];
     self.cleanHeader.enabled = NO;
+    self.cleanHeader.view = header;
     [menu addItem:self.cleanHeader];
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -683,7 +967,7 @@ static NSImage *MenuBarIcon(void) {
     [menu addItem:[NSMenuItem separatorItem]];
 
     // 废纸篓趋势：自绘折线，点一下直接打开废纸篓
-    ACSparklineView *spark = [[ACSparklineView alloc] initWithFrame:NSMakeRect(0, 0, 264, 48)];
+    ACSparklineView *spark = [[ACSparklineView alloc] initWithFrame:NSMakeRect(0, 0, 264, 60)];
     self.trendView = spark;
     NSMenuItem *trend = [[NSMenuItem alloc] init];
     trend.view = spark;
@@ -709,7 +993,82 @@ static NSImage *MenuBarIcon(void) {
 
     menu.delegate = self;
     self.statusItem.menu = menu;
+    // 深浅外观切换时自绘图标要重新取色。AppKit 没有对外的通知常量，
+    // 官方路径是观察 NSApplication 的 effectiveAppearance（菜单栏整体重绘本身
+    // 也会顺带触发重画，这里只是把「不点开菜单就刷新」也补上）。
+    [NSApp addObserver:self
+            forKeyPath:@"effectiveAppearance"
+               options:NSKeyValueObservingOptionNew
+               context:NULL];
     [self updateStatusItem];
+}
+
+- (void)observeValueForKeyPath:(NSString *)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary *)change
+                       context:(void *)context {
+    if ([keyPath isEqualToString:@"effectiveAppearance"]) {
+        [self effectiveAppearanceChanged:nil];
+    }
+}
+
+- (void)effectiveAppearanceChanged:(NSNotification *)note {
+    [self.statusItem.button setNeedsDisplay:YES];
+    ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
+    [header setNeedsDisplay:YES];
+    ACSparklineView *spark = (ACSparklineView *)self.trendView;
+    [spark setNeedsDisplay:YES];
+}
+
+/* ---------------- 菜单栏动画时钟 ---------------- */
+
+// 只有「有东西可清」「正在扫描」「菜单开着」三种情况需要动，其余时间图标就该是安静的。
+// 定时器挂在 common modes 上，菜单展开追踪期间也能继续走。
+- (void)startAnimTimer {
+    if (self.animTimer) return;
+    self.animTimer = [NSTimer scheduledTimerWithTimeInterval:1.0 / 30.0
+                                                     repeats:YES
+                                                       block:^(NSTimer *timer) {
+        [self tickAnimation];
+    }];
+    [[NSRunLoop mainRunLoop] addTimer:self.animTimer forMode:NSRunLoopCommonModes];
+}
+
+- (void)stopAnimTimer {
+    [self.animTimer invalidate];
+    self.animTimer = nil;
+}
+
+- (void)tickAnimation {
+    self.animClock += 1.0 / 30.0;
+
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    glyph.clock = self.animClock;
+    [self.statusItem.button setNeedsDisplay:YES];
+
+    ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
+    header.clock = self.animClock;
+    [header setNeedsDisplay:YES];
+
+    ACSparklineView *spark = (ACSparklineView *)self.trendView;
+    spark.clock = self.animClock;
+    [spark setNeedsDisplay:YES];
+}
+
+// 有没有东西值得动起来
+- (BOOL)shouldAnimate {
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    if (!glyph) return NO;
+    if (glyph.cleanable || glyph.scanning || glyph.menuOpen) return YES;
+    return NO;
+}
+
+// 状态行文字：菜单栏那一行的圆点 + 文案
+- (void)setCleanHeaderText:(NSString *)text {
+    self.cleanHeader.title = text;
+    ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
+    header.text = text;
+    [header setNeedsDisplay:YES];
 }
 
 - (void)updateStatusItem {
@@ -726,15 +1085,38 @@ static NSImage *MenuBarIcon(void) {
         }
     }
     if (safeCount) {
-        self.cleanHeader.title = [NSString stringWithFormat:@"可清理 %@ · %ld 项",
-                                  HumanSize(safeBytes), (long)safeCount];
+        [self setCleanHeaderText:[NSString stringWithFormat:@"可清理 %@ · %ld 项",
+                                  HumanSize(safeBytes), (long)safeCount]];
     } else if (totalBytes) {
-        self.cleanHeader.title = [NSString stringWithFormat:
-            @"有 %@ 缓存属于运行中的应用，退出后可清理", HumanSize(totalBytes)];
+        [self setCleanHeaderText:[NSString stringWithFormat:
+            @"有 %@ 缓存属于运行中的应用，退出后可清理", HumanSize(totalBytes)]];
     } else {
-        self.cleanHeader.title = @"缓存都很干净";
+        [self setCleanHeaderText:@"缓存都很干净"];
     }
     self.quickCleanItem.enabled = safeCount > 0;
+
+    // 状态项图标的动态状态：液位＝可清理量（对数刻度），扫描中另有一道掠过的细线
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    if (glyph) {
+        glyph.cleanable = safeCount > 0;
+        glyph.scanning = (self.scanTask && self.scanTask.isRunning);
+        double ratio = 0.0;
+        if (safeBytes > 0) {
+            // 对数刻度：10MB 约两成、100MB 约五成、2GB 满格。
+            // 线性刻度的话，几十 MB 和几 GB 都会贴在底部看不出差别。
+            double unit = 10.0 * 1024 * 1024;
+            double num = log10(1.0 + (double)safeBytes / unit);
+            double den = log10(1.0 + (2.0 * 1024 * 1024 * 1024) / unit);
+            ratio = num / den;
+        }
+        glyph.fillRatio = MAX(0.0, MIN(1.0, ratio));
+
+        ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
+        header.cleanable = safeCount > 0;
+        header.scanning = glyph.scanning;
+        [header setNeedsDisplay:YES];
+    }
+    if ([self shouldAnimate]) [self startAnimTimer]; else [self stopAnimTimer];
 
     // 趋势与缓存总量无关：即使没有可清理项也要刷新
     [self updateTrendItem];
@@ -872,7 +1254,7 @@ static NSImage *MenuBarIcon(void) {
     if ([[NSDate date] timeIntervalSince1970] - ts < 60) return;
 
     NSString *keepMode = self.mode ?: @"orphan";
-    self.cleanHeader.title = @"正在刷新缓存…";
+    [self setCleanHeaderText:@"正在刷新缓存…"];
     [self startScan:nil mode:@"junk"];
     // startScan 会把界面切到缓存页；后台刷新不打断用户当前所在的页签
     self.mode = keepMode;
@@ -880,7 +1262,19 @@ static NSImage *MenuBarIcon(void) {
 }
 
 - (void)menuWillOpen:(NSMenu *)menu {
+    // 菜单展开时系统会给状态项垫高亮底，自绘图标得跟着反色
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    glyph.menuOpen = YES;
+    [self.statusItem.button setNeedsDisplay:YES];
+    [self startAnimTimer];
     [self silentlyRefreshJunkIfStale];
+}
+
+- (void)menuDidClose:(NSMenu *)menu {
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    glyph.menuOpen = NO;
+    [self.statusItem.button setNeedsDisplay:YES];
+    [self updateStatusItem];   // 顺带刷新液位与「是否值得动」
 }
 
 - (void)menuRescanJunk:(id)sender {
@@ -1819,6 +2213,7 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
     self.state[@"error"] = [NSNull null];
 
     [self startPolling];
+    [self updateStatusItem];   // 扫描一开始，状态项图标就该出现那道掠过的细线
     [self reply:ident payload:@{@"ok": @YES, @"started": @YES, @"mode": mode}];
 }
 
