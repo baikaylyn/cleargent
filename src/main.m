@@ -764,11 +764,11 @@ static NSColor *GlyphTealDeep(void) {
         CGContextSetLineJoin(ctx, kCGLineJoinRound);
         CGContextClip(ctx);                       // 裁成描边本身的形状
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-        CGFloat comps[8] = {0.78, 0.93, 1.0, 0.0,
+        CGFloat comps[12] = {0.78, 0.93, 1.0, 0.0,
                              0.93, 0.98, 1.0, 0.95,
                              0.78, 0.93, 1.0, 0.0};
-        CGFloat locs[2] = {0.0, 1.0};
-        CGGradientRef comet = CGGradientCreateWithColorComponents(space, comps, locs, 2);
+        CGFloat locs[3] = {0.0, 0.5, 1.0};
+        CGGradientRef comet = CGGradientCreateWithColorComponents(space, comps, locs, 3);
         CGContextDrawLinearGradient(ctx, comet,
                                     CGPointMake(NSMinX(win), 0), CGPointMake(NSMaxX(win), 0),
                                     kCGGradientDrawsBeforeStartLocation | kCGGradientDrawsAfterEndLocation);
@@ -1424,6 +1424,7 @@ static void NotifyLog(NSString *fmt, ...) {
         if ([attrs[NSFileType] isEqualToString:NSFileTypeDirectory]) {
             NSDirectoryEnumerator *e = [fm enumeratorAtPath:p];
             for (NSString *rel in e) {
+                (void)rel;   // 只为遍历；文件属性直接从枚举器取
                 NSDictionary *a = [e fileAttributes];
                 total += [a[NSFileSize] unsignedLongLongValue];
             }
