@@ -1,6 +1,41 @@
 const RISK_LABEL = { safe: "安全", caution: "确认", protected: "保留" };
 const RISK_FULL = { safe: "可安全清理", caution: "需确认", protected: "建议保留" };
 const RISK_COLOR = { safe: "var(--safe)", caution: "var(--caution)", protected: "var(--protected)" };
+// 树图的颜色编码按「分组维度」走：按位置看就用位置色，按风险/不分组才用风险色。
+// 早期用风险色铺满整屏——一水儿棕红像警报，而且两个大块没有任何区分度，已废弃。
+const MAP_HEX = {
+  appSupport: "#8B7BFF",      // 支持数据
+  containers: "#2FB8D6",      // 沙盒容器
+  groupContainers: "#35C48F", // 共享容器
+  preferences: "#E5AD4A",     // 偏好设置
+  caches: "#FF7E8C",          // 缓存
+  launchAgents: "#6F8CFF",    // 开机项
+  logs: "#A98BE0",            // 日志
+  safe: "#35D98A",
+  caution: "#E5B54A",
+  protected: "#FF6B70",
+  __others__: "#8A94A6",   // 小分组合并后的中性灰蓝
+  __all: "#6F8CFF",
+  other: "#6F8CFF",
+};
+
+function groupColor(key) {
+  return MAP_HEX[key] || MAP_HEX.other;
+}
+
+function cellHex(it) {
+  if (state.mapGroup === "location") return groupColor(it.location || "other");
+  return groupColor(it.risk);
+}
+
+// 深色宝石质感：同色雾 + 底部暗角 + 顶部高光，不铺满饱和色。
+function tileFill(hex) {
+  // 用透明色而不是实色：底下的极光能透上来，方块才是玻璃不是塑料
+  return `radial-gradient(140% 110% at 18% -6%, color-mix(in srgb, ${hex} 30%, transparent), transparent 56%),` +
+         `radial-gradient(120% 100% at 50% 118%, rgba(0,0,0,.30), transparent 62%),` +
+         `linear-gradient(158deg, color-mix(in srgb, ${hex} 70%, transparent), color-mix(in srgb, ${hex} 32%, transparent))`;
+}
+
 const CONF_LABEL = { high: "高", medium: "中", low: "低" };
 
 const el = (id) => document.getElementById(id);
@@ -25,6 +60,12 @@ const state = {
   resAppDefaults: null,
   icons: new Map(),
   iconPending: new Set(),
+  // 新增：视图与扫描过程
+  view: "list",          // list | map
+  mapGroup: "location",  // location | risk | flat
+  recent: [],            // 扫描过程中新发现的条目
+  elapsed: 0,
+  flowSig: "",           // 扫描流面板的缓存签名，避免每次轮询重建 DOM
 };
 
 /* ---------------- 工具 ---------------- */
@@ -166,6 +207,19 @@ function renderFilters() {
   el("risk-group").style.display = "";
   el("loc-group").style.display = isUninstall() ? "none" : "";
 
+  // 一条极细的分布条，让风险构成在数字之前先被看见
+  let bar = el("risk-bar");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.id = "risk-bar";
+    bar.className = "risk-bar";
+    el("risk-filters").before(bar);
+  }
+  const denom = Math.max(1, state.items.length);
+  bar.innerHTML = risks.slice(1).filter((r) => r.count > 0).map((r) =>
+    `<i style="width:${(r.count / denom * 100).toFixed(2)}%;background:${r.color}"></i>`
+  ).join("");
+
   el("risk-filters").innerHTML = risks.map((r) => `
     <div class="filter ${state.riskFilter === r.key ? "on" : ""}" data-risk="${r.key ?? ""}">
       <span class="dot" style="background:${r.color}"></span>
@@ -186,6 +240,7 @@ function renderFilters() {
      </div>`,
     ...entries.map(([key, v]) => `
       <div class="filter ${state.locFilter === key ? "on" : ""}" data-loc="${key}">
+        <span class="dot" style="background:${MAP_HEX[key] || MAP_HEX.other}"></span>
         <span class="label">${esc(v.short)}</span><span class="count">${v.count}</span>
       </div>`),
   ].join("");
@@ -252,7 +307,6 @@ function renderList() {
           ${appIconHTML(it.path)}
           <div class="row-main">
             <div class="row-name">${esc(it.name)}</div>
-            <div class="row-sub">${esc(sub.join(" · "))}</div>
           </div>
           <div class="row-size">${(it.sizeApprox ? "≥ " : "") + formatSize(it.totalBytes)}</div>
           <div class="badge ${it.risk}">${it.risk === "protected" ? "系统" : (it.running ? "运行中" : "可卸载")}</div>
@@ -277,7 +331,6 @@ function renderList() {
         <div class="check ${checked ? "on" : ""} ${locked ? "locked" : ""}" data-check="${esc(it.path)}"></div>
         <div class="row-main">
           <div class="row-name">${esc(it.name)}</div>
-          <div class="row-sub">${esc(sub.join(" · "))}</div>
         </div>
         <div class="row-size">${sizeText}</div>
         <div class="badge ${it.risk}">${RISK_LABEL[it.risk]}</div>
@@ -285,6 +338,349 @@ function renderList() {
   }).join("");
 
   bindRowClicks(list);
+}
+
+/* ---------------- 扫描过程：流动感 ---------------- */
+
+// 扫描时不再只有一条进度条：当前在扫哪里、已经发现多少、刚流进来的是什么，一起显示。
+// 轮询间隔 0.6s，如果每次都重建 DOM，条目会一直重播入场动画，所以外壳只建一次，
+// 之后只更新文字；只有「最近条目」真的变了才重建这一段。
+function renderScanFlow() {
+  const box = el("scanflow");
+  if (!state.running) {
+    box.classList.remove("on");
+    if (box.innerHTML) box.innerHTML = "";
+    state.flowSig = "";
+    return;
+  }
+
+  box.classList.add("on");
+  const found = state.items.length;
+  const bytes = state.items.reduce((s, i) => s + displaySize(i), 0);
+  const pct = Math.round((state.progress || 0) * 100);
+  const status = state.status || "正在扫描…";
+  const elapsed = state.elapsed ? `${Math.round(state.elapsed)}s` : "";
+
+  if (!box.querySelector(".sf-head")) {
+    box.innerHTML = `
+      <div class="sf-head">
+        <span class="sf-pulse"></span>
+        <span class="sf-status"></span>
+        <span class="sf-count"></span>
+      </div>
+      <div class="sf-bar"><i></i></div>
+      <div class="sf-feed"></div>`;
+  }
+
+  box.querySelector(".sf-status").textContent = status;
+  box.querySelector(".sf-count").textContent = found
+    ? `已发现 ${found} 项 · ${formatSize(bytes)}${elapsed ? " · " + elapsed : ""}`
+    : (elapsed ? `已用时 ${elapsed}` : "");
+
+  const bar = box.querySelector(".sf-bar");
+  // 进度还停在 0 时用不确定态的光带，避免看起来像卡住
+  if (pct <= 0) {
+    bar.classList.add("indet");
+  } else {
+    bar.classList.remove("indet");
+    bar.querySelector("i").style.width = `${pct}%`;
+  }
+
+  const recent = state.recent || [];
+  const sig = recent.map((r) => r.path).join("|");
+  if (sig !== state.flowSig) {
+    state.flowSig = sig;
+    const feed = box.querySelector(".sf-feed");
+    if (!recent.length) {
+      feed.innerHTML = `<span class="sf-idle">正在读取目录，发现的条目会陆续出现在这里</span>`;
+    } else {
+      feed.innerHTML = recent.map((r) => `
+        <span class="sf-chip">
+          <i class="dot" style="background:${RISK_COLOR[r.risk] || RISK_COLOR.safe}"></i>
+          <b>${esc(r.name || "未命名")}</b>
+          <span class="sz">${formatSize(r.sizeBytes)}</span>
+        </span>`).join("");
+    }
+  }
+}
+
+/* ---------------- 占用分布：树图 ---------------- */
+
+// squarified treemap：让每个方块尽量接近正方形，面积正比于体积。
+// 算法本身与视图无关，分组（位置/风险）只是先切一层容器再递归一次。
+function worstRatio(row, area, short) {
+  if (!area || !short) return Infinity;
+  const t = area / short;
+  let worst = 0;
+  for (const cell of row) {
+    const len = cell.a / t;
+    if (len <= 0) return Infinity;
+    const r = Math.max(t / len, len / t);
+    if (r > worst) worst = r;
+  }
+  return worst;
+}
+
+// items: [{v}] 已按 v 降序；返回 [{it, x, y, w, h}]，坐标相对传入矩形
+function squarify(items, x0, y0, W, H) {
+  const total = items.reduce((s, i) => s + i.v, 0) || 1;
+  const scale = (W * H) / total;
+  let rest = items.map((it) => ({ it, a: it.v * scale }));
+  const out = [];
+  let x = 0, y = 0, w = W, h = H;
+
+  while (rest.length) {
+    const short = Math.min(w, h);
+    let row = [], rowArea = 0, best = Infinity;
+    for (let k = 0; k < rest.length; k++) {
+      const testArea = rowArea + rest[k].a;
+      const testRow = row.concat([rest[k]]);
+      const ratio = worstRatio(testRow, testArea, short);
+      if (ratio <= best) { best = ratio; row = testRow; rowArea = testArea; }
+      else break;
+    }
+    rest = rest.slice(row.length);
+
+    if (w >= h) {
+      const t = rowArea / h;
+      let cy = y;
+      for (const cell of row) {
+        const ih = cell.a / t;
+        out.push({ it: cell.it, x: x0 + x, y: y0 + cy, w: t, h: ih });
+        cy += ih;
+      }
+      x += t; w -= t;
+    } else {
+      const t = rowArea / w;
+      let cx = x;
+      for (const cell of row) {
+        const iw = cell.a / t;
+        out.push({ it: cell.it, x: x0 + cx, y: y0 + y, w: iw, h: t });
+        cx += iw;
+      }
+      y += t; h -= t;
+    }
+  }
+  return out;
+}
+
+const GROUP_HEAD = 15;   // 分组标题条高度
+const MAP_GAP = 4;       // 组与组之间的间隙
+
+let mapCells = new Map();   // path -> element，跨次渲染复用，切换分组时才有连续变形
+let mapTip = null;
+let mapResize = null;
+
+function mapGroupKey(it) {
+  if (state.mapGroup === "risk") return it.risk;
+  if (state.mapGroup === "flat") return "__all";
+  return it.location || "other";
+}
+
+function mapGroupLabel(key) {
+  if (key === "__all") return "全部";
+  if (key === "__others__") return "其他位置";
+  if (state.mapGroup === "risk") return riskLabel(key);
+  const sample = state.items.find((i) => (i.location || "other") === key);
+  return sample ? (sample.locationShort || key) : key;
+}
+
+function renderMap() {
+  const box = el("map");
+  if (state.view !== "map") return;
+
+  const items = filtered();
+  const total = items.reduce((s, i) => s + Math.max(displaySize(i), 0), 0);
+  if (!items.length || total <= 0) {
+    box.innerHTML = `<div class="map-empty">${
+      state.running ? "扫描中，分布图会在结果出来后显示" : "当前没有可显示的条目"
+    }</div>`;
+    mapCells = new Map();
+    return;
+  }
+
+  const floor = total * 0.002;
+  const entries = items.map((it) => ({ it, v: Math.max(displaySize(it), floor) }));
+
+  const groups = new Map();
+  for (const e of entries) {
+    const key = mapGroupKey(e.it);
+    if (!groups.has(key)) groups.set(key, { key, v: 0, list: [] });
+    const g = groups.get(key);
+    g.v += e.v;
+    g.list.push(e);
+  }
+  const allGroups = Array.from(groups.values()).sort((a, b) => b.v - a.v);
+
+  // 小分组并成「其他位置」，否则会在边上形成一排彩色细条
+  let gList = allGroups;
+  if (allGroups.length > 3) {
+    const keep = allGroups.filter((g) => g.v >= total * 0.035);
+    const tiny = allGroups.filter((g) => g.v < total * 0.035);
+    if (keep.length >= 2 && tiny.length) {
+      gList = keep.concat([{
+        key: "__others__",
+        v: tiny.reduce((s, g) => s + g.v, 0),
+        list: tiny.reduce((a, g) => a.concat(g.list), []),
+      }]).sort((a, b) => b.v - a.v);
+    }
+  }
+
+  // 组内小项也归堆，悬停看成员名
+  for (const g of gList) {
+    g.list.sort((a, b) => b.v - a.v);
+    const small = g.list.filter((e, i) => i > 0 && e.v < total * 0.012);
+    if (small.length < 2) continue;
+    const keep = g.list.filter((e) => !small.includes(e));
+    const sum = small.reduce((s, e) => s + e.v, 0);
+    keep.push({
+      it: {
+        path: `__grouped__:${state.mapGroup}:${g.key}`,
+        name: `其他 ${small.length} 项`,
+        kind: "小体积条目",
+        risk: state.mapGroup === "risk" ? g.key : (small[0].it.risk || "safe"),
+        location: g.key,
+        locationShort: mapGroupLabel(g.key),
+        sizeBytes: sum,
+        totalBytes: sum,
+        mtime: 0,
+        grouped: true,
+        members: small.map((e) => e.it),
+      },
+      v: sum,
+    });
+    g.list = keep.sort((a, b) => b.v - a.v);
+  }
+
+  // 图例跟分组走
+  const legend = document.querySelector("#map-head .map-legend");
+  if (legend) {
+    legend.innerHTML = gList.slice(0, 8).map((g) => {
+      const c = groupColor(g.key);
+      return `<span><i class="dot" style="background:${c};box-shadow:0 0 7px ${c}99"></i>${
+        esc(mapGroupLabel(g.key))}</span>`;
+    }).join("");
+  }
+
+  // 方格布局：面积不再精确正比于体积，改用尺寸档位表达量级（3×2 / 2×2 / 2×1 / 1×1）。
+  // 前两档在 12 列 × 132px 行高下接近正方形，观感比铺满的矩形分割整齐得多。
+  const display = [];
+  for (const g of gList) {
+    for (const e of g.list) display.push({ it: e.it, v: e.v, group: g.key });
+  }
+  display.sort((a, b) => b.v - a.v);
+
+  const frag = document.createDocumentFragment();
+  const live = new Set();
+
+  display.forEach((d, rank) => {
+    const it = d.it;
+    let node = mapCells.get(it.path);
+
+    if (!node) {
+      node = document.createElement("div");
+      node.dataset.path = it.path;
+      node.onclick = (e) => {
+        if (it.grouped) return;
+        if ((e.metaKey || e.ctrlKey) && !isUninstall()) toggleSelect(it.path);
+        else {
+          state.inspecting = state.inspecting === it.path ? null : it.path;
+          render();
+        }
+      };
+      node.onmouseenter = (e) => showMapTip(it, e);
+      node.onmousemove = (e) => moveMapTip(e);
+      node.onmouseleave = hideMapTip;
+    }
+
+    const span = rank === 0 || rank === 1 ? "g3x2"
+      : rank < 4 ? "g2x2"
+      : rank < 7 ? "g2x1" : "g1x1";
+    const big = span === "g3x2";
+    const mid = span === "g2x2";
+    const hex = cellHex(it);
+
+    node.className = `tm-cell ${span} ${it.risk}` +
+      (it.risk === "protected" && !it.grouped ? " locked" : "") +
+      (it.grouped ? " grouped" : "") +
+      (state.selection.has(it.path) ? " sel" : "");
+    node.style.background = tileFill(hex);
+    node.style.setProperty("--tc", hex);
+
+    const pct = total > 0 ? Math.round((d.v / total) * 100) : 0;
+    const showName = big || mid || span === "g2x1";
+    node.innerHTML =
+      `<span class="tm-gchip" style="color:${hex}">${esc(mapGroupLabel(d.group))}</span>` +
+      (showName ? `<span class="tm-name">${esc(it.name)}</span>` : "") +
+      `<span class="tm-size">${formatSize(d.v)}</span>` +
+      (big && it.kind ? `<span class="tm-kind">${esc(it.kind)}</span>` : "") +
+      (big ? `<span class="tm-pct">${pct < 1 ? "<1" : pct}%</span>` : "") +
+      (!it.grouped && state.mapGroup === "location"
+        ? `<i class="tm-risk" style="background:${MAP_HEX[it.risk]};box-shadow:0 0 7px ${MAP_HEX[it.risk]}"></i>`
+        : "");
+
+    frag.appendChild(node);
+    live.add(it.path);
+    mapCells.set(it.path, node);
+  });
+
+  for (const [path, node] of mapCells) {
+    if (!live.has(path)) {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      mapCells.delete(path);
+    }
+  }
+
+  box.innerHTML = "";
+  box.appendChild(frag);
+}
+
+function showMapTip(it, e) {
+  if (!mapTip) {
+    mapTip = document.createElement("div");
+    mapTip.className = "tm-tip";
+    document.body.appendChild(mapTip);
+  }
+  const locked = it.risk === "protected";
+  // 归堆块不是真实条目：把里面的成员名列出来，而不是给一个假路径
+  const body = it.grouped
+    ? `<div style="margin-top:4px;line-height:1.6">${
+        (it.members || []).slice(0, 6).map((m) => esc(m.name)).join("<br>")
+      }${(it.members || []).length > 6
+        ? `<br>等共 ${it.members.length} 项` : ""}</div>`
+    : `<div class="p">${esc(it.path)}</div>
+       <div style="margin-top:3px">${esc(it.kind || "")}${
+         it.sizeApprox ? " · 体积为估算" : ""
+       }${locked ? " · 已锁定，不可清理" : ""}</div>`;
+  const foot = it.grouped
+    ? `<div style="margin-top:5px;color:var(--text-3);font-size:10px">小项合并显示，单独一项请到列表视图查看</div>`
+    : `<div style="margin-top:4px;color:var(--text-3);font-size:10px">
+         ${isUninstall() ? "点击查看关联文件" : "点击查看说明 · ⌘ 点击勾选"}</div>`;
+  mapTip.innerHTML = `
+    <b>${esc(it.name)}</b>
+    ${body}
+    ${it.grouped ? "" : `<span class="r" style="color:${RISK_COLOR[it.risk]};
+      background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 15%, transparent)">
+      ${RISK_FULL[it.risk] || ""} · ${formatSize(displaySize(it))}</span>`}
+    ${foot}`;
+  mapTip.classList.add("on");
+  moveMapTip(e);
+}
+
+function moveMapTip(e) {
+  if (!mapTip) return;
+  const pad = 14;
+  const r = mapTip.getBoundingClientRect();
+  let x = e.clientX + pad;
+  let y = e.clientY + pad;
+  if (x + r.width > window.innerWidth - 8) x = e.clientX - r.width - pad;
+  if (y + r.height > window.innerHeight - 8) y = e.clientY - r.height - pad;
+  mapTip.style.left = `${Math.max(8, x)}px`;
+  mapTip.style.top = `${Math.max(8, y)}px`;
+}
+
+function hideMapTip() {
+  if (mapTip) mapTip.classList.remove("on");
 }
 
 function bindRowClicks(list) {
@@ -371,6 +767,13 @@ function renderDetail() {
   if (one && !locked) {
     one.onclick = () => trashPaths([it.path]);
   }
+  markDetailScroll();
+}
+
+// 内容比卡片高时，底部加一层渐隐——否则最后一行会被硬切一半，看着像没做完
+function markDetailScroll() {
+  const box = el("detail");
+  box.classList.toggle("scroll", box.scrollHeight - box.clientHeight > 2);
 }
 
 /* 卸载模式：应用详情 + 关联文件勾选 */
@@ -479,6 +882,8 @@ function renderUninstallDetail(app) {
 
   const btn = el("uninstall-btn");
   if (btn && !locked) btn.onclick = () => uninstallApp(app);
+
+  markDetailScroll();
 }
 
 /* 卸载：应用本体 + 勾选的关联文件，进入同一批次，可整体撤销 */
@@ -578,8 +983,12 @@ function renderHeader() {
   bar.querySelector("i").style.width = `${Math.round(state.progress * 100)}%`;
 
   const totalSize = state.items.reduce((s, i) => s + displaySize(i), 0);
-  el("summary").textContent = state.items.length
-    ? `${state.items.length} ${isUninstall() ? "个应用" : "项"} · ${formatSize(totalSize)}`
+  // 摘要做成「小标签 + 大数字」的统计块，而不是一行等字号文字
+  el("summary").innerHTML = state.items.length
+    ? `<span class="sum-n">${state.items.length} <em>${
+        isUninstall() ? "个应用" : "项"}</em></span>
+       <span class="sum-sep"></span>
+       <span class="sum-size">${formatSize(totalSize)}</span>`
     : "";
 }
 
@@ -615,7 +1024,23 @@ function renderBanner() {
   };
 }
 
+let lastModeForFx = null;
+
 function render() {
+  // 模式是这个界面的"主题"：整窗强调色、极光、页签都跟着它走
+  document.body.dataset.mode = state.mode;
+
+  if (lastModeForFx !== null && lastModeForFx !== state.mode) {
+    const h = document.querySelector("header");
+    if (h) {
+      h.classList.remove("mode-flash");
+      void h.offsetWidth;   // 强制回流，让连续切换也能重播动画
+      h.classList.add("mode-flash");
+      setTimeout(() => h.classList.remove("mode-flash"), 720);
+    }
+  }
+  lastModeForFx = state.mode;
+
   document.querySelectorAll("#mode-tabs button").forEach((b) => {
     b.classList.toggle("on", b.dataset.mode === state.mode);
   });
@@ -636,10 +1061,45 @@ function render() {
            系统组件一律不列出。`));
   renderBanner();
   renderHeader();
+  renderScanFlow();
   renderFilters();
   renderList();
+  applyView();
   renderDetail();
   renderFooter();
+  // 详情面板和页脚都会改变主区的可用高度。render() 里前面的渲染都是同步的，
+  // 但页脚文字（撤销按钮、提示语）会在这一轮末尾才定高，所以排树图要放到最后，
+  // 并在下一个任务里再补一次 —— 否则方块按旧高度铺，底部会差出一条空带。
+  if (state.view === "map") {
+    renderMap();
+    setTimeout(() => {
+      if (state.view === "map") renderMap();
+    }, 0);
+  }
+}
+
+// 列表 / 分布两种视图共用同一份筛选结果，切换只改可见性
+function applyView() {
+  const isMap = state.view === "map";
+  document.querySelectorAll("#view-tabs button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.view === state.view);
+  });
+  document.querySelectorAll("#map-group button").forEach((b) => {
+    b.classList.toggle("on", b.dataset.group === state.mapGroup);
+  });
+
+  el("list-head").style.display = isMap ? "none" : "";
+  el("map-head").style.display = isMap ? "" : "none";
+  el("map").style.display = isMap ? "" : "none";
+  if (isMap) {
+    el("list").style.display = "none";
+    el("empty").style.display = "none";
+    renderMap();
+  } else {
+    hideMapTip();
+    el("map").innerHTML = "";
+    mapCells = new Map();
+  }
 }
 
 /* ---------------- 交互 ---------------- */
@@ -970,6 +1430,8 @@ function applyState(data) {
   state.pending = data.pending || null;
   state.hasCache = !!data.hasCache;
   state.whitelist = data.whitelist || state.whitelist || [];
+  state.recent = Array.isArray(data.recent) ? data.recent : [];
+  state.elapsed = data.elapsed || 0;
 
   if (switched) {
     state.selection.clear();
@@ -978,6 +1440,8 @@ function applyState(data) {
     state.locFilter = null;
     state.autoInspected = false;
     state.resAppDefaults = null;
+    state.recent = [];
+    state.flowSig = "";
   }
 
   // 清理已不存在的选中项（卸载模式的选中项是关联文件，不在 items 里）
@@ -1046,6 +1510,8 @@ async function scan() {
   state.selection.clear();
   state.inspecting = null;
   state.autoSelectedFor = null;
+  state.recent = [];
+  state.flowSig = "";
   await fetch("/api/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1073,6 +1539,40 @@ el("rescan").onclick = scan;
 document.querySelectorAll("#mode-tabs button").forEach((b) => {
   b.onclick = () => switchMode(b.dataset.mode);
 });
+
+document.querySelectorAll("#view-tabs button").forEach((b) => {
+  b.onclick = () => {
+    if (state.view === b.dataset.view) return;
+    state.view = b.dataset.view;
+    render();
+  };
+});
+
+document.querySelectorAll("#map-group button").forEach((b) => {
+  b.onclick = () => {
+    if (state.mapGroup === b.dataset.group) return;
+    state.mapGroup = b.dataset.group;
+    render();
+  };
+});
+
+// 窗口尺寸变化时重排树图：方块是绝对定位的，不会跟着容器自动变
+if (window.ResizeObserver) {
+  const ro = new ResizeObserver(() => {
+    if (state.view === "map") {
+      clearTimeout(mapResize);
+      mapResize = setTimeout(renderMap, 90);
+    }
+  });
+  ro.observe(el("map"));
+} else {
+  window.addEventListener("resize", () => {
+    if (state.view === "map") {
+      clearTimeout(mapResize);
+      mapResize = setTimeout(renderMap, 90);
+    }
+  });
+}
 
 el("empty-trash").onclick = emptyTrashFlow;
 el("open-whitelist").onclick = openWhitelist;

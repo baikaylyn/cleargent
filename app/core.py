@@ -13,6 +13,8 @@ import os
 import plistlib
 import re
 import time
+
+import evidence as local_evidence
 from dataclasses import dataclass
 from typing import Optional
 
@@ -110,7 +112,9 @@ SYSTEM_PREFIXES = ("com.apple.", "group.com.apple.", "com.apple", "icloud.",
 # 本应用自身产生的数据（含旧名 AgentClear / OrphanSweep 的历史数据），扫描时一律排除
 SELF_PREFIXES = ("com.wilkins.cleargent", "cleargent",
                  "com.wilkins.agentclear", "agentclear",
-                 "com.wilkins.orphansweep", "orphansweep")
+                 "com.wilkins.orphansweep", "orphansweep",
+                 # WorkBuddy 汇总文档守护脚本的本地备份，不是应用残留
+                 "summaryguard")
 
 SYSTEM_NAMES = {
     # 系统框架与守护进程
@@ -561,7 +565,17 @@ def analyze(name: str, path: str, location: Location, is_dir: bool, installed: I
             "应用运行时产生的日志文件，用于排查问题。",
             "日志写入用户目录便于用户提交问题反馈，卸载应用不会清理这些文件。")
 
-    # 10) 兜底：无法确认
+    # 10) 本地证据层：只读目录里现成的元数据，把「无法确认」变成有依据的说明。
+    #     不联网、不猜用途、不碰 risk —— 证据不足时原样走下面的兜底。
+    try:
+        clue = local_evidence.explain(name, path, children)
+    except Exception:  # noqa: BLE001  证据层绝不能让扫描失败
+        clue = None
+    if clue:
+        kind, what, why, ev = clue
+        return build("caution", kind, what, why, "high", ev)
+
+    # 11) 兜底：无法确认
     note = ""
     if related:
         note = "\n\n系统中存在名称相近的应用（%s），删除前请确认它是否还在使用这个目录。" % related

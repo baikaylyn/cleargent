@@ -21,6 +21,53 @@ import usage  # noqa: E402
 
 INTERVAL = 0.3
 
+# 界面要看的「流动感」：最近发现的条目、已发现数量、累计体积。
+# 这些都由本进程在写状态时算出来，四个引擎（残留/缓存/卸载/记录）都不用改。
+RECENT_LIMIT = 8
+
+
+class Flow:
+    """把引擎的增量结果压成界面能直接画的一小段状态。"""
+
+    def __init__(self):
+        self.seen = set()
+        self.recent = []
+        self.started_at = time.time()
+        self.peak = 0
+
+    def absorb(self, items):
+        fresh = []
+        for it in items or []:
+            if not isinstance(it, dict):
+                continue
+            path = it.get("path")
+            if not path or path in self.seen:
+                continue
+            self.seen.add(path)
+            fresh.append({
+                "name": it.get("name") or "",
+                "path": path,
+                "sizeBytes": it.get("sizeBytes") or 0,
+                "risk": it.get("risk") or "safe",
+                "kind": it.get("kind") or "",
+            })
+        if fresh:
+            # 引擎每次都会重排 items，这里按体积把新到的排前面，界面读起来更像"流进来"
+            fresh.sort(key=lambda x: -x["sizeBytes"])
+            self.recent = (fresh + self.recent)[:RECENT_LIMIT]
+        return fresh
+
+    def decorate(self, snapshot, items):
+        count = len(items or [])
+        if count > self.peak:
+            self.peak = count
+        snapshot["found"] = count
+        snapshot["foundBytes"] = sum((i.get("sizeBytes") or 0) for i in (items or [])
+                                     if isinstance(i, dict))
+        snapshot["recent"] = self.recent
+        snapshot["elapsed"] = round(time.time() - self.started_at, 1)
+        return snapshot
+
 
 def write_state(path, payload):
     tmp = path + ".tmp"
@@ -58,16 +105,19 @@ def main():
     worker = threading.Thread(target=target, args=(state,), daemon=True)
     worker.start()
 
-    write_state(state_path, state.snapshot())
+    flow = Flow()
+    write_state(state_path, flow.decorate(state.snapshot(), state.items))
     while worker.is_alive():
         time.sleep(INTERVAL)
         try:
-            write_state(state_path, state.snapshot())
+            flow.absorb(state.items)
+            write_state(state_path, flow.decorate(state.snapshot(), state.items))
         except OSError:
             break
 
     state.running = False
-    write_state(state_path, state.snapshot())
+    flow.absorb(state.items)
+    write_state(state_path, flow.decorate(state.snapshot(), state.items))
     return 0
 
 

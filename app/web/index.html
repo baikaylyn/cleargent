@@ -34,6 +34,10 @@
     <div class="progress" id="progress"><i></i></div>
     <div class="spacer"></div>
     <div class="summary" id="summary"></div>
+    <div class="view-tabs" id="view-tabs">
+      <button data-view="list" class="on" title="列表">列表</button>
+      <button data-view="map" title="占用分布">分布</button>
+    </div>
     <input type="search" id="search" placeholder="搜索名称或类型" autocomplete="off">
     <button id="rescan">重新扫描</button>
   </header>
@@ -85,7 +89,21 @@
     </aside>
 
     <main>
-      <div class="list-head">
+      <div class="scanflow" id="scanflow"></div>
+      <div class="map-head" id="map-head" style="display:none">
+        <div class="map-legend">
+          <span><i class="dot" style="background:var(--safe)"></i>可安全清理</span>
+          <span><i class="dot" style="background:var(--caution)"></i>需确认</span>
+          <span><i class="dot" style="background:var(--protected)"></i>建议保留</span>
+        </div>
+        <div class="seg" id="map-group">
+          <button data-group="location" class="on">按位置</button>
+          <button data-group="risk">按风险</button>
+          <button data-group="flat">不分组</button>
+        </div>
+      </div>
+      <div class="map" id="map" style="display:none"></div>
+      <div class="list-head" id="list-head">
         <span style="width:15px"></span>
         <span class="col-name">名称</span>
         <span class="col-size">大小</span>
@@ -98,8 +116,9 @@
         <div class="t2" id="empty-t2">系统很干净，或者可以重新扫描一次</div>
       </div>
 
-      <div class="detail" id="detail"></div>
     </main>
+
+    <div class="detail" id="detail"></div>
   </div>
 
   <footer>
