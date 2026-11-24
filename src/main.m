@@ -378,7 +378,9 @@ static NSColor *GlyphTealDeep(void) {
     return [NSColor colorWithSRGBRed:22.0 / 255.0 green:140.0 / 255.0 blue:131.0 / 255.0 alpha:1.0];
 }
 
-@interface ACStatusGlyph : NSImage
+// 注意：不要继承 NSImage 只覆盖 -drawInRect:。NSStatusBarButton 画 image 时走的是
+// NSImageRep 路径，没有 rep 的自定义 NSImage 根本不会调用 -drawInRect:（表现为图标整个消失）。
+@interface ACStatusGlyph : NSObject
 @property (nonatomic, assign) double fillRatio;      // 桶内液位 0..1（可清理量）
 @property (nonatomic, assign) BOOL cleanable;        // 有可清理项 → 呼吸辉光
 @property (nonatomic, assign) BOOL scanning;         // 扫描中 → 掠过细线
@@ -509,11 +511,12 @@ static NSColor *GlyphTealDeep(void) {
     [NSGraphicsContext restoreGraphicsState];
 }
 
-- (void)drawInRect:(NSRect)rect {
+/// 每帧真正生成一张带 rep 的 NSImage；只覆盖 NSImage 的 -drawInRect: 不会被状态栏调用
+- (NSImage *)renderedImage {
+    NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(kGlyphSize, kGlyphSize)];
+    [img lockFocus];
     [NSGraphicsContext saveGraphicsState];
-    NSAffineTransform *t = [NSAffineTransform transform];
-    [t translateXBy:rect.origin.x yBy:rect.origin.y];
-    [t concat];
+
     // 辉光是径向渐变，必须切在 18pt 以内，否则会糊到图标旁边的文字上
     NSRectClip(NSMakeRect(0, 0, kGlyphSize, kGlyphSize));
 
@@ -535,6 +538,8 @@ static NSColor *GlyphTealDeep(void) {
     [h stroke];
 
     [NSGraphicsContext restoreGraphicsState];
+    [img unlockFocus];
+    return img;
 }
 
 @end
@@ -926,9 +931,9 @@ static void NotifyLog(NSString *fmt, ...) {
     self.statusItem = [[NSStatusBar systemStatusBar]
         statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = self.statusItem.button;
-    ACStatusGlyph *glyph = [[ACStatusGlyph alloc] initWithSize:NSMakeSize(18.0, 18.0)];
+    ACStatusGlyph *glyph = [[ACStatusGlyph alloc] init];
     self.statusGlyph = glyph;
-    button.image = glyph;
+    button.image = [glyph renderedImage];
     button.imagePosition = NSImageLeft;
     button.imageScaling = NSImageScaleNone;
     button.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
@@ -1044,6 +1049,7 @@ static void NotifyLog(NSString *fmt, ...) {
 
     ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
     glyph.clock = self.animClock;
+    self.statusItem.button.image = [glyph renderedImage];
     [self.statusItem.button setNeedsDisplay:YES];
 
     ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
@@ -1110,6 +1116,7 @@ static void NotifyLog(NSString *fmt, ...) {
             ratio = num / den;
         }
         glyph.fillRatio = MAX(0.0, MIN(1.0, ratio));
+        self.statusItem.button.image = [glyph renderedImage];
 
         ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
         header.cleanable = safeCount > 0;
@@ -1265,6 +1272,7 @@ static void NotifyLog(NSString *fmt, ...) {
     // 菜单展开时系统会给状态项垫高亮底，自绘图标得跟着反色
     ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
     glyph.menuOpen = YES;
+    self.statusItem.button.image = [glyph renderedImage];
     [self.statusItem.button setNeedsDisplay:YES];
     [self startAnimTimer];
     [self silentlyRefreshJunkIfStale];
@@ -1273,6 +1281,7 @@ static void NotifyLog(NSString *fmt, ...) {
 - (void)menuDidClose:(NSMenu *)menu {
     ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
     glyph.menuOpen = NO;
+    self.statusItem.button.image = [glyph renderedImage];
     [self.statusItem.button setNeedsDisplay:YES];
     [self updateStatusItem];   // 顺带刷新液位与「是否值得动」
 }
