@@ -87,7 +87,8 @@ static NSString *MimeForPath(NSString *path) {
 }
 
 @interface AppController : NSObject <NSApplicationDelegate, WKScriptMessageHandler,
-                                     WKURLSchemeHandler, WKUIDelegate, NSMenuDelegate>
+                                     WKURLSchemeHandler, WKUIDelegate, NSMenuDelegate,
+                                     NSWindowDelegate>
 @property (nonatomic, strong) NSWindow *window;
 @property (nonatomic, strong) WKWebView *web;
 @property (nonatomic, strong) NSMutableDictionary *state;
@@ -119,10 +120,13 @@ static NSString *MimeForPath(NSString *path) {
 @property (nonatomic, assign) BOOL trashCountExact;   // 能否真正列目录（需完全磁盘访问权限）
 @property (nonatomic, assign) NSTimeInterval launchedAt;
 @property (nonatomic, strong) NSStatusItem *statusItem;   // 菜单栏：缓存总量 + 一键清理
-@property (nonatomic, copy) NSMenuItem *cleanHeader;      // 菜单栏里的总量文字
-@property (nonatomic, strong) NSMenuItem *quickCleanItem;
+// 自绘下拉面板：原生 NSMenu 必然是半透明材质，只有自己画才能不透
+@property (nonatomic, strong) NSPanel *menuPanel;
+@property (nonatomic, strong) id cleanRow;                // ACMenuRowView（一键清理那行）
+@property (nonatomic, assign) BOOL menuPanelOpen;
+@property (nonatomic, strong) id panelGlobalMonitor;      // 点别的 App 时收起
+@property (nonatomic, strong) id panelLocalMonitor;       // Esc / 点自家窗口时收起
 // 废纸篓体积趋势：菜单里的自绘小折线 + 每日采样
-@property (nonatomic, strong) NSMenuItem *trendItem;
 @property (nonatomic, strong) id trendView;               // ACSparklineView
 @property (nonatomic, strong) NSMutableDictionary *trashHistory;
 @property (nonatomic, assign) NSTimeInterval lastTrashSampleAt;
@@ -132,6 +136,7 @@ static NSString *MimeForPath(NSString *path) {
 @property (nonatomic, strong) id headerView;              // ACMenuHeaderView
 @property (nonatomic, strong) NSTimer *animTimer;         // 动画时钟
 @property (nonatomic, assign) NSTimeInterval animClock;
+@property (nonatomic, strong) NSAttributedString *lastShownTitle;  // 归零期间顶住菜单栏文字的上一份值
 // 左上角废纸篓悬浮窗
 @property (nonatomic, strong) NSPanel *trashWidget;
 @property (nonatomic, strong) NSTextField *widgetSub;
@@ -139,6 +144,10 @@ static NSString *MimeForPath(NSString *path) {
 - (void)maybeInitialScan;
 - (void)showMainWindow;
 - (void)setupStatusItem;
+- (void)setupMenuPanel;
+- (void)toggleMenuPanel:(id)sender;
+- (void)openMenuPanel;
+- (void)closeMenuPanel;
 - (void)updateStatusItem;
 - (void)loadTrashHistory;
 - (void)recordTrashSample:(unsigned long long)size;
@@ -378,6 +387,29 @@ static NSColor *GlyphTealDeep(void) {
     return [NSColor colorWithSRGBRed:22.0 / 255.0 green:140.0 / 255.0 blue:131.0 / 255.0 alpha:1.0];
 }
 
+// 液位三档配色：少 → 青绿，中 → 琥珀，多 → 橙红。
+// 颜色和液位高度一起读，一眼就能判断「现在要不要清」，比只看高度快。
+// 亮/暗两个变体用混合算出来，避免每个色再写三个常量。
+static NSColor *GlyphAccent(double ratio) {
+    if (ratio > 0.62) {
+        return [NSColor colorWithSRGBRed:255.0 / 255.0 green:107.0 / 255.0
+                                   blue:69.0 / 255.0 alpha:1.0];     // 橙红
+    }
+    if (ratio > 0.28) {
+        return [NSColor colorWithSRGBRed:240.0 / 255.0 green:180.0 / 255.0
+                                   blue:41.0 / 255.0 alpha:1.0];     // 琥珀
+    }
+    return GlyphTeal();                                              // 青绿
+}
+
+static NSColor *GlyphAccentBright(double ratio) {
+    return [GlyphAccent(ratio) blendedColorWithFraction:0.32 ofColor:[NSColor whiteColor]];
+}
+
+static NSColor *GlyphAccentDeep(double ratio) {
+    return [GlyphAccent(ratio) blendedColorWithFraction:0.42 ofColor:[NSColor blackColor]];
+}
+
 // 注意：不要继承 NSImage 只覆盖 -drawInRect:。NSStatusBarButton 画 image 时走的是
 // NSImageRep 路径，没有 rep 的自定义 NSImage 根本不会调用 -drawInRect:（表现为图标整个消失）。
 @interface ACStatusGlyph : NSObject
@@ -390,14 +422,12 @@ static NSColor *GlyphTealDeep(void) {
 
 @implementation ACStatusGlyph
 
-// 菜单展开时系统会给状态项垫一块高亮底，模板图会自动反色；自绘的图不会，
-// 得自己跟着外观翻一次色，否则深色菜单栏里图标会糊进底色。
+// 统一用 labelColor：在状态栏的绘制上下文里它就是「菜单栏前景色」，
+// 深色菜单栏取白、浅色菜单栏取黑，开不开菜单都一致。
+// 原先 menuOpen 时强行翻成 0.13 近黑，是假设系统一定会给状态项垫高亮底；
+// macOS 15 上多数情况并不垫，结果就是「点一下图标多出一圈黑描边」。
 - (NSColor *)monoColor {
-    if (!self.menuOpen) return [NSColor labelColor];
-    NSAppearance *ap = [NSAppearance currentDrawingAppearance] ?: [NSApp effectiveAppearance];
-    NSAppearanceName name = [ap bestMatchFromAppearancesWithNames:@[NSAppearanceNameAqua, NSAppearanceNameDarkAqua]];
-    BOOL dark = [name isEqualToString:NSAppearanceNameDarkAqua];
-    return dark ? [NSColor colorWithWhite:0.13 alpha:1.0] : [NSColor whiteColor];
+    return [NSColor labelColor];
 }
 
 - (NSBezierPath *)bodyPath {
@@ -433,8 +463,9 @@ static NSColor *GlyphTealDeep(void) {
 
     CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    NSArray *cols = @[(id)[GlyphTeal() colorWithAlphaComponent:intensity].CGColor,
-                      (id)[GlyphTeal() colorWithAlphaComponent:0.0].CGColor];
+    NSColor *accent = GlyphAccent(self.fillRatio);
+    NSArray *cols = @[(id)[accent colorWithAlphaComponent:intensity].CGColor,
+                      (id)[accent colorWithAlphaComponent:0.0].CGColor];
     CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)cols, NULL);
     CGContextDrawRadialGradient(ctx, grad, CGPointMake(9.0, 8.3), 0,
                                 CGPointMake(9.0, 8.3), 10.0,
@@ -470,7 +501,8 @@ static NSColor *GlyphTealDeep(void) {
 
     CGContextRef ctx = [NSGraphicsContext currentContext].CGContext;
     CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
-    NSArray *cols = @[(id)GlyphTealBright().CGColor, (id)GlyphTealDeep().CGColor];
+    NSArray *cols = @[(id)GlyphAccentBright(self.fillRatio).CGColor,
+                      (id)GlyphAccentDeep(self.fillRatio).CGColor];
     CGGradientRef grad = CGGradientCreateWithColors(space, (__bridge CFArrayRef)cols, NULL);
 
     [NSGraphicsContext saveGraphicsState];
@@ -483,7 +515,7 @@ static NSColor *GlyphTealDeep(void) {
     // 弯月线：液面上一道亮边，玻璃感的关键
     top.lineWidth = 0.7;
     top.lineJoinStyle = NSLineJoinStyleRound;
-    [[GlyphTealBright() colorWithAlphaComponent:0.95] setStroke];
+    [[GlyphAccentBright(self.fillRatio) colorWithAlphaComponent:0.95] setStroke];
     [top stroke];
 
     CGGradientRelease(grad);
@@ -500,12 +532,12 @@ static NSColor *GlyphTealDeep(void) {
     [NSGraphicsContext saveGraphicsState];
     [[self innerBodyPath] addClip];
     NSShadow *glow = [[NSShadow alloc] init];
-    glow.shadowColor = [GlyphTealBright() colorWithAlphaComponent:0.9];
+    glow.shadowColor = [GlyphAccentBright(self.fillRatio) colorWithAlphaComponent:0.9];
     glow.shadowBlurRadius = 3.0;
     glow.shadowOffset = NSMakeSize(0, 0);
     [NSGraphicsContext saveGraphicsState];
     [glow set];
-    [[GlyphTealBright() colorWithAlphaComponent:0.95] setFill];
+    [[GlyphAccentBright(self.fillRatio) colorWithAlphaComponent:0.95] setFill];
     NSRectFill(NSMakeRect(NSMinX(inner), y - 0.35, inner.size.width, 0.7));
     [NSGraphicsContext restoreGraphicsState];
     [NSGraphicsContext restoreGraphicsState];
@@ -589,7 +621,13 @@ static NSColor *GlyphTealDeep(void) {
 
     NSString *t = self.text ?: @"";
     NSSize ts = [t sizeWithAttributes:attrs];
-    [t drawAtPoint:NSMakePoint(16, NSMidY(b) - ts.height / 2 - 1) withAttributes:attrs];
+    // 面板是固定宽度，文字过长时要省略号收尾而不是被边缘硬切
+    NSMutableParagraphStyle *ps = [[NSMutableParagraphStyle alloc] init];
+    ps.lineBreakMode = NSLineBreakByTruncatingTail;
+    NSMutableDictionary *drawAttrs = [attrs mutableCopy];
+    drawAttrs[NSParagraphStyleAttributeName] = ps;
+    NSRect textRect = NSMakeRect(16, NSMidY(b) - ts.height / 2, NSWidth(b) - 22, ts.height);
+    [t drawInRect:textRect withAttributes:drawAttrs];
 }
 
 @end
@@ -603,11 +641,23 @@ static NSColor *GlyphTealDeep(void) {
 @property (nonatomic, copy) NSString *headline;
 @property (nonatomic, copy) NSString *trailing;
 @property (nonatomic, assign) NSTimeInterval clock;
+@property (nonatomic, copy) void (^onActivate)(void);   // 点一下打开废纸篓
 @end
 
 @implementation ACSparklineView
 
 - (BOOL)isFlipped { return YES; }
+
+- (void)resetCursorRects {
+    [super resetCursorRects];
+    if (self.onActivate) [self addCursorRect:self.bounds cursor:[NSCursor pointingHandCursor]];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.onActivate) return;
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (NSPointInRect(p, self.bounds)) self.onActivate();
+}
 
 - (void)drawRect:(NSRect)dirtyRect {
     NSRect b = self.bounds;
@@ -803,6 +853,202 @@ static NSColor *GlyphTealDeep(void) {
 
 @end
 
+/* ---------------- 自绘下拉面板（替代 NSMenu） ---------------- */
+
+// 原生 NSMenu 在 macOS 上永远是 NSVisualEffectView 材质：身后的文档、壁纸都会透出来，
+// 公开 API 里没有任何开关能关掉。要「彻底不透」只能自己开一个无边框 NSPanel 来画。
+// 好处是样式控制权全收回来了：圆角、描边、悬停、强调色都能和主界面同一套。
+//
+// 另一个副作用是必须自己处理「点空白处收起」和 Esc：原生菜单由系统托管，
+// 自绘面板得靠事件监视器 + resignKey 来补齐，见 AppController 里的 open/close 两个方法。
+
+// SF Symbol 上色：NSImage 没有 contentTintColor，只能自己画一遍再用 SourceAtop 填色
+static NSImage *ACSymbolImage(NSString *name, CGFloat pt, NSColor *color) {
+    NSImage *base = [NSImage imageWithSystemSymbolName:name accessibilityDescription:nil];
+    if (!base) return nil;
+    NSImage *scaled = [base imageWithSymbolConfiguration:
+        [NSImageSymbolConfiguration configurationWithPointSize:pt weight:NSFontWeightMedium]];
+    if (!scaled) scaled = base;
+    NSSize sz = scaled.size;
+    return [NSImage imageWithSize:sz flipped:NO drawingHandler:^BOOL(NSRect r) {
+        [scaled drawInRect:r fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                 fraction:1.0 respectFlipped:YES hints:nil];
+        [color set];
+        NSRectFillUsingOperation(r, NSCompositingOperationSourceAtop);
+        return YES;
+    }];
+}
+
+static NSColor *ACAccentBlue(void) {
+    return [NSColor colorWithSRGBRed:0x5B / 255.0 green:0x8C / 255.0 blue:1.0 alpha:1.0];
+}
+
+static NSColor *ACAccentOrange(void) {
+    return [NSColor colorWithSRGBRed:1.0 green:0x6B / 255.0 blue:0x45 / 255.0 alpha:1.0];
+}
+
+// 一行菜单项：图标 + 标题 + 右侧补充信息，悬停高亮，点一下执行 block。
+// 用 block 而不是 target/action，省掉 performSelector 在 ARC 下的告警。
+@interface ACMenuRowView : NSView
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *symbol;      // SF Symbol 名
+@property (nonatomic, copy) NSString *detail;      // 右侧小字，可为 nil
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) BOOL destructive;    // 退出这种：悬停时走橙红
+@property (nonatomic, copy) void (^onActivate)(void);
+@end
+
+@implementation ACMenuRowView {
+    BOOL _hovered;
+    NSTrackingArea *_tracking;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (void)updateTrackingAreas {
+    [super updateTrackingAreas];
+    if (_tracking) [self removeTrackingArea:_tracking];
+    _tracking = [[NSTrackingArea alloc] initWithRect:self.bounds
+                                             options:(NSTrackingMouseEnteredAndExited |
+                                                      NSTrackingActiveAlways |
+                                                      NSTrackingInVisibleRect)
+                                               owner:self
+                                            userInfo:nil];
+    [self addTrackingArea:_tracking];
+}
+
+- (void)mouseEntered:(NSEvent *)event {
+    if (!self.enabled) return;
+    _hovered = YES;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseExited:(NSEvent *)event {
+    _hovered = NO;
+    [self setNeedsDisplay:YES];
+}
+
+- (void)mouseUp:(NSEvent *)event {
+    if (!self.enabled || !self.onActivate) return;
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    if (!NSPointInRect(p, self.bounds)) return;
+    self.onActivate();
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = self.bounds;
+    BOOL hot = _hovered && self.enabled;
+    NSBezierPath *pill = [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(b, 4, 1)
+                                                        xRadius:7 yRadius:7];
+
+    if (hot) {
+        [[[NSColor whiteColor] colorWithAlphaComponent:0.085] setFill];
+        [pill fill];
+    }
+
+    NSColor *titleColor = self.enabled
+        ? (hot && self.destructive ? ACAccentOrange()
+                                   : [NSColor colorWithWhite:0.93 alpha:1.0])
+        : [NSColor colorWithWhite:0.32 alpha:1.0];
+    NSColor *iconColor = hot ? (self.destructive ? ACAccentOrange() : ACAccentBlue())
+                             : [titleColor colorWithAlphaComponent:0.85];
+
+    // 悬停时左侧一道强调色短线，沿用主界面「选中」的视觉语言
+    if (hot) {
+        NSRect bar = NSMakeRect(NSMinX(b) + 4, NSMidY(b) - 7, 2, 14);
+        [(self.destructive ? ACAccentOrange() : ACAccentBlue()) setFill];
+        [[NSBezierPath bezierPathWithRoundedRect:bar xRadius:1 yRadius:1] fill];
+    }
+
+    if (self.symbol.length) {
+        NSImage *icon = ACSymbolImage(self.symbol, 12.5, iconColor);
+        if (icon) {
+            NSSize is = icon.size;
+            [icon drawInRect:NSMakeRect(15, NSMidY(b) - is.height / 2, is.width, is.height)
+                    fromRect:NSZeroRect
+                   operation:NSCompositingOperationSourceOver
+                    fraction:1.0
+              respectFlipped:YES
+                       hints:nil];
+        }
+    }
+
+    NSDictionary *tAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: titleColor,
+    };
+    NSString *title = self.title ?: @"";
+    NSSize ts = [title sizeWithAttributes:tAttrs];
+    [title drawAtPoint:NSMakePoint(40, NSMidY(b) - ts.height / 2)
+        withAttributes:tAttrs];
+
+    if (self.detail.length) {
+        NSDictionary *dAttrs = @{
+            NSFontAttributeName:
+                [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightRegular],
+            NSForegroundColorAttributeName:
+                [NSColor colorWithWhite:1.0 alpha:self.enabled ? 0.45 : 0.22],
+        };
+        NSSize ds = [self.detail sizeWithAttributes:dAttrs];
+        [self.detail drawAtPoint:NSMakePoint(NSMaxX(b) - 15 - ds.width,
+                                             NSMidY(b) - ds.height / 2)
+                  withAttributes:dAttrs];
+    }
+}
+
+@end
+
+// 面板里的一条分隔线
+@interface ACMenuSeparatorView : NSView
+@end
+
+@implementation ACMenuSeparatorView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = NSInsetRect(self.bounds, 14, 0);
+    [[[NSColor whiteColor] colorWithAlphaComponent:0.075] setFill];
+    NSRectFill(NSMakeRect(NSMinX(b), NSMidY(b), b.size.width, 1));
+}
+@end
+
+// 无边框窗口默认 canBecomeKeyWindow=NO，那样面板拿不到键盘事件：
+// Esc 关不掉、resignKey 也不会回调（点外面的窗口收不起来）。重写一下放开。
+@interface ACMenuPanel : NSPanel
+@end
+
+@implementation ACMenuPanel
+- (BOOL)canBecomeKeyWindow { return YES; }
+- (BOOL)canBecomeMainWindow { return NO; }
+@end
+
+// 面板底：不透明深色卡片 + 细描边。窗口本身是透明的（好让圆角外有真实阴影），
+// 但这块矩形是实心的 —— 所以「透」这件事到这里就彻底结束了。
+@interface ACMenuPanelView : NSView
+@end
+
+@implementation ACMenuPanelView
+- (BOOL)isFlipped { return YES; }
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = NSInsetRect(self.bounds, 0.5, 0.5);
+    NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:b xRadius:13 yRadius:13];
+
+    // 上浅下深，两色都是 alpha=1，不叠任何半透明材质
+    NSGradient *fill = [[NSGradient alloc]
+        initWithStartingColor:[NSColor colorWithSRGBRed:0.086 green:0.090 blue:0.106 alpha:1.0]
+                  endingColor:[NSColor colorWithSRGBRed:0.043 green:0.047 blue:0.059 alpha:1.0]];
+    [NSGraphicsContext saveGraphicsState];
+    [card addClip];
+    [fill drawFromPoint:NSMakePoint(NSMidX(b), NSMinY(b))
+                toPoint:NSMakePoint(NSMidX(b), NSMaxY(b))
+                options:0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    [[[NSColor whiteColor] colorWithAlphaComponent:0.12] setStroke];
+    card.lineWidth = 1.0;
+    [card stroke];
+}
+@end
+
 @implementation AppController
 
 /* ---------------- 启动 ---------------- */
@@ -937,67 +1183,13 @@ static void NotifyLog(NSString *fmt, ...) {
     button.imagePosition = NSImageLeft;
     button.imageScaling = NSImageScaleNone;
     button.font = [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium];
+    // 不再挂 NSMenu：面板由我们自己弹，左右键都走同一个 action（点一下开、再点一下关）
+    button.target = self;
+    button.action = @selector(toggleMenuPanel:);
+    [button sendActionOn:(NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp)];
 
-    NSMenu *menu = [[NSMenu alloc] init];
+    [self setupMenuPanel];
 
-    // 状态行：呼吸圆点 + 文字
-    ACMenuHeaderView *header = [[ACMenuHeaderView alloc] initWithFrame:NSMakeRect(0, 0, 264, 24)];
-    self.headerView = header;
-    self.cleanHeader = [[NSMenuItem alloc] initWithTitle:@"正在统计…"
-                                                  action:nil keyEquivalent:@""];
-    self.cleanHeader.enabled = NO;
-    self.cleanHeader.view = header;
-    [menu addItem:self.cleanHeader];
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *clean = [[NSMenuItem alloc] initWithTitle:@"一键清理安全缓存"
-                                                   action:@selector(menuQuickClean:)
-                                            keyEquivalent:@""];
-    clean.target = self;
-    self.quickCleanItem = clean;
-    [menu addItem:clean];
-
-    NSMenuItem *rescan = [[NSMenuItem alloc] initWithTitle:@"重新扫描缓存"
-                                                    action:@selector(menuRescanJunk:)
-                                             keyEquivalent:@""];
-    rescan.target = self;
-    [menu addItem:rescan];
-
-    NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"打开主界面"
-                                                  action:@selector(showMainWindow)
-                                           keyEquivalent:@""];
-    open.target = self;
-    [menu addItem:open];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    // 废纸篓趋势：自绘折线，点一下直接打开废纸篓
-    ACSparklineView *spark = [[ACSparklineView alloc] initWithFrame:NSMakeRect(0, 0, 264, 60)];
-    self.trendView = spark;
-    NSMenuItem *trend = [[NSMenuItem alloc] init];
-    trend.view = spark;
-    trend.target = self;
-    trend.action = @selector(openTrash:);
-    trend.toolTip = @"废纸篓体积的每日采样，点一下打开废纸篓";
-    self.trendItem = trend;
-    [menu addItem:trend];
-
-    [menu addItem:[NSMenuItem separatorItem]];
-
-    NSMenuItem *trash = [[NSMenuItem alloc] initWithTitle:@"清空废纸篓…"
-                                                   action:@selector(emptyTrash:)
-                                            keyEquivalent:@""];
-    trash.target = self;
-    [menu addItem:trash];
-
-    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出 ClearGent"
-                                                  action:@selector(terminate:)
-                                           keyEquivalent:@"q"];
-    quit.target = NSApp;
-    [menu addItem:quit];
-
-    menu.delegate = self;
-    self.statusItem.menu = menu;
     // 深浅外观切换时自绘图标要重新取色。AppKit 没有对外的通知常量，
     // 官方路径是观察 NSApplication 的 effectiveAppearance（菜单栏整体重绘本身
     // 也会顺带触发重画，这里只是把「不点开菜单就刷新」也补上）。
@@ -1006,6 +1198,220 @@ static void NotifyLog(NSString *fmt, ...) {
                options:NSKeyValueObservingOptionNew
                context:NULL];
     [self updateStatusItem];
+}
+
+// 面板结构：状态行 / 三个动作 / 趋势卡 / 两个动作。高度是算出来的，不写死。
+- (void)setupMenuPanel {
+    if (self.menuPanel) return;
+
+    const CGFloat W = 288, pad = 12, inner = W - pad * 2;
+    const CGFloat headerH = 26, rowH = 32, sepH = 17, sparkH = 66, topPad = 12, botPad = 10;
+    const CGFloat H = topPad + headerH + sepH + rowH * 3 + sepH + sparkH + sepH
+                    + rowH * 2 + botPad;
+
+    NSPanel *panel = [[ACMenuPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
+                                                   styleMask:NSWindowStyleMaskBorderless
+                                                     backing:NSBackingStoreBuffered
+                                                       defer:NO];
+    panel.opaque = NO;                       // 窗口透明，卡片自己画实心
+    panel.backgroundColor = [NSColor clearColor];
+    panel.hasShadow = YES;
+    panel.level = NSPopUpMenuWindowLevel;    // 高于普通窗口与状态栏
+    panel.hidesOnDeactivate = YES;
+    panel.movableByWindowBackground = NO;
+    panel.releasedWhenClosed = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces |
+                               NSWindowCollectionBehaviorFullScreenAuxiliary |
+                               NSWindowCollectionBehaviorStationary;
+    panel.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    panel.delegate = self;
+
+    ACMenuPanelView *root = [[ACMenuPanelView alloc] initWithFrame:NSMakeRect(0, 0, W, H)];
+    panel.contentView = root;
+
+    __weak typeof(self) weakSelf = self;
+    CGFloat y = topPad;
+
+    ACMenuHeaderView *header = [[ACMenuHeaderView alloc]
+        initWithFrame:NSMakeRect(pad, y, inner, headerH)];
+    header.text = @"正在统计…";
+    [root addSubview:header];
+    self.headerView = header;
+    y += headerH;
+
+    [root addSubview:[[ACMenuSeparatorView alloc] initWithFrame:NSMakeRect(pad, y, inner, sepH)]];
+    y += sepH;
+
+    ACMenuRowView *clean = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    clean.title = @"一键清理安全缓存";
+    clean.symbol = @"sparkles";
+    clean.enabled = NO;
+    clean.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf menuQuickClean:nil];
+    };
+    [root addSubview:clean];
+    self.cleanRow = clean;
+    y += rowH;
+
+    ACMenuRowView *rescan = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    rescan.title = @"重新扫描缓存";
+    rescan.symbol = @"arrow.clockwise";
+    rescan.enabled = YES;
+    rescan.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf menuRescanJunk:nil];
+    };
+    [root addSubview:rescan];
+    y += rowH;
+
+    ACMenuRowView *open = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    open.title = @"打开主界面";
+    open.symbol = @"macwindow";
+    open.enabled = YES;
+    open.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf showMainWindow];
+    };
+    [root addSubview:open];
+    y += rowH;
+
+    [root addSubview:[[ACMenuSeparatorView alloc] initWithFrame:NSMakeRect(pad, y, inner, sepH)]];
+    y += sepH;
+
+    ACSparklineView *spark = [[ACSparklineView alloc]
+        initWithFrame:NSMakeRect(pad, y, inner, sparkH)];
+    spark.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf openTrash:nil];
+    };
+    [root addSubview:spark];
+    self.trendView = spark;
+    y += sparkH;
+
+    [root addSubview:[[ACMenuSeparatorView alloc] initWithFrame:NSMakeRect(pad, y, inner, sepH)]];
+    y += sepH;
+
+    ACMenuRowView *trash = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    trash.title = @"清空废纸篓…";
+    trash.symbol = @"trash";
+    trash.enabled = YES;
+    trash.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf emptyTrash:nil];
+    };
+    [root addSubview:trash];
+    y += rowH;
+
+    ACMenuRowView *quit = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    quit.title = @"退出 ClearGent";
+    quit.symbol = @"power";
+    quit.destructive = YES;
+    quit.enabled = YES;
+    quit.onActivate = ^{ [NSApp terminate:nil]; };
+    [root addSubview:quit];
+
+    self.menuPanel = panel;
+}
+
+/* ---------------- 面板的开与关 ---------------- */
+
+- (void)toggleMenuPanel:(id)sender {
+    if (self.menuPanelOpen) [self closeMenuPanel];
+    else [self openMenuPanel];
+}
+
+- (void)openMenuPanel {
+    if (self.menuPanelOpen) return;
+    self.menuPanelOpen = YES;
+
+    // 面板贴在状态项正下方，并按屏幕可视区域夹住
+    NSWindow *btnWin = self.statusItem.button.window;
+    NSRect btn = btnWin ? btnWin.frame : NSMakeRect(NSMaxX([NSScreen mainScreen].frame) - 40, 0, 24, 24);
+    NSSize sz = self.menuPanel.frame.size;
+    NSScreen *screen = btnWin.screen ?: [NSScreen mainScreen];
+    NSRect vis = screen ? screen.visibleFrame : NSMakeRect(0, 0, 1440, 900);
+    CGFloat x = NSMidX(btn) - sz.width / 2;
+    CGFloat yTop = NSMinY(btn) - 5;
+    x = MAX(NSMinX(vis) + 8, MIN(x, NSMaxX(vis) - sz.width - 8));
+    CGFloat y = MAX(NSMinY(vis) + 8, yTop - sz.height);
+    [self.menuPanel setFrameOrigin:NSMakePoint(x, y)];
+
+    [self updateStatusItem];            // 弹之前先把数字刷新一遍
+    [self updateTrendItem];
+
+    // 面板要成为 key window 才能吃到 Esc 和「点外部」的对焦事件，
+    // 这需要 App 是活动状态；本 App 是 LSUIElement，激活不会抢走菜单栏。
+    [NSApp activateIgnoringOtherApps:YES];
+    [self.menuPanel makeKeyAndOrderFront:nil];
+
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    glyph.menuOpen = YES;
+    self.statusItem.button.image = [glyph renderedImage];
+    [self.statusItem.button setNeedsDisplay:YES];
+
+    [self startAnimTimer];
+    [self installMenuPanelMonitors];
+    [self silentlyRefreshJunkIfStale];
+}
+
+- (void)closeMenuPanel {
+    if (!self.menuPanelOpen) return;
+    self.menuPanelOpen = NO;
+    [self removeMenuPanelMonitors];
+    [self.menuPanel orderOut:nil];
+
+    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
+    glyph.menuOpen = NO;
+    self.statusItem.button.image = [glyph renderedImage];
+    [self.statusItem.button setNeedsDisplay:YES];
+    [self updateStatusItem];            // 顺带刷新液位与「是否值得动」
+}
+
+// 点别的 App（全局监视器）或点本 App 其他窗口（局部监视器）都收起；
+// 点状态项本身不在这里处理 —— 那次点击会走到按钮的 action，由它 toggle。
+- (void)installMenuPanelMonitors {
+    if (self.panelGlobalMonitor) return;
+    __weak typeof(self) weakSelf = self;
+    self.panelGlobalMonitor = [NSEvent addGlobalMonitorForEventsMatchingMask:
+        (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown)
+        handler:^(NSEvent *event) {
+            [weakSelf closeMenuPanel];
+        }];
+    self.panelLocalMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:
+        (NSEventMaskLeftMouseDown | NSEventMaskRightMouseDown | NSEventMaskKeyDown)
+        handler:^NSEvent *(NSEvent *event) {
+            if (event.type == NSEventTypeKeyDown) {
+                if (event.keyCode == 53) {          // Esc
+                    [weakSelf closeMenuPanel];
+                    return nil;
+                }
+                return event;
+            }
+            if (!weakSelf.menuPanelOpen) return event;
+            NSPoint p = [NSEvent mouseLocation];
+            if (NSPointInRect(p, weakSelf.menuPanel.frame)) return event;
+            NSWindow *w = weakSelf.statusItem.button.window;
+            if (w && NSPointInRect(p, w.frame)) return event;
+            [weakSelf closeMenuPanel];
+            return event;
+        }];
+}
+
+- (void)removeMenuPanelMonitors {
+    if (self.panelGlobalMonitor) {
+        [NSEvent removeMonitor:self.panelGlobalMonitor];
+        self.panelGlobalMonitor = nil;
+    }
+    if (self.panelLocalMonitor) {
+        [NSEvent removeMonitor:self.panelLocalMonitor];
+        self.panelLocalMonitor = nil;
+    }
+}
+
+// 点到别的窗口 / 切走 App，面板自然收起
+- (void)windowDidResignKey:(NSNotification *)note {
+    if (note.object == self.menuPanel) [self closeMenuPanel];
 }
 
 - (void)observeValueForKeyPath:(NSString *)keyPath
@@ -1069,9 +1475,8 @@ static void NotifyLog(NSString *fmt, ...) {
     return NO;
 }
 
-// 状态行文字：菜单栏那一行的圆点 + 文案
+// 状态行文字：面板顶部那一行的圆点 + 文案
 - (void)setCleanHeaderText:(NSString *)text {
-    self.cleanHeader.title = text;
     ACMenuHeaderView *header = (ACMenuHeaderView *)self.headerView;
     header.text = text;
     [header setNeedsDisplay:YES];
@@ -1094,12 +1499,19 @@ static void NotifyLog(NSString *fmt, ...) {
         [self setCleanHeaderText:[NSString stringWithFormat:@"可清理 %@ · %ld 项",
                                   HumanSize(safeBytes), (long)safeCount]];
     } else if (totalBytes) {
+        // 面板宽度固定，文案要能一行放下；超长由 ACMenuHeaderView 用省略号收尾
         [self setCleanHeaderText:[NSString stringWithFormat:
-            @"有 %@ 缓存属于运行中的应用，退出后可清理", HumanSize(totalBytes)]];
+            @"有 %@ 缓存被运行中的应用占用", HumanSize(totalBytes)]];
     } else {
         [self setCleanHeaderText:@"缓存都很干净"];
     }
-    self.quickCleanItem.enabled = safeCount > 0;
+    // 「一键清理」只有在真有安全可清项时才亮，否则是灰的（点了也只会 beep）
+    ACMenuRowView *cleanRow = (ACMenuRowView *)self.cleanRow;
+    if (cleanRow) {
+        cleanRow.enabled = safeCount > 0;
+        cleanRow.detail = safeCount ? MenuBarSizeText(safeBytes) : @"";
+        [cleanRow setNeedsDisplay:YES];
+    }
 
     // 状态项图标的动态状态：液位＝可清理量（对数刻度），扫描中另有一道掠过的细线
     ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
@@ -1132,8 +1544,16 @@ static void NotifyLog(NSString *fmt, ...) {
     // 并用灰色表示这些缓存属于运行中的应用、当前不能一键清理。
     unsigned long long shown = safeCount ? safeBytes : totalBytes;
     if (!shown) {
-        self.statusItem.button.attributedTitle =
-            [[NSAttributedString alloc] initWithString:@""];
+        // 扫描/刷新期间 junkState 会短暂归零，此时把菜单栏文字抹掉，
+        // 用户看到的就是「点一下，旁边的 xx M 凭空消失」。扫描中顶住上一份文字，
+        // 只有扫描结束且确实一干二净时才留空。
+        if (self.scanTask.isRunning && self.lastShownTitle) {
+            self.statusItem.button.attributedTitle = self.lastShownTitle;
+        } else {
+            self.lastShownTitle = nil;
+            self.statusItem.button.attributedTitle =
+                [[NSAttributedString alloc] initWithString:@""];
+        }
         return;
     }
     // 可清理用 labelColor；运行中缓存用浅灰，避免在深色菜单栏上看不清
@@ -1152,6 +1572,7 @@ static void NotifyLog(NSString *fmt, ...) {
                     [NSFont monospacedDigitSystemFontOfSize:10.5 weight:NSFontWeightMedium],
                 NSForegroundColorAttributeName: color,
             }];
+    self.lastShownTitle = title;
     self.statusItem.button.attributedTitle = title;
 }
 
@@ -1266,24 +1687,6 @@ static void NotifyLog(NSString *fmt, ...) {
     // startScan 会把界面切到缓存页；后台刷新不打断用户当前所在的页签
     self.mode = keepMode;
     self.state = [self stateForMode:keepMode];
-}
-
-- (void)menuWillOpen:(NSMenu *)menu {
-    // 菜单展开时系统会给状态项垫高亮底，自绘图标得跟着反色
-    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
-    glyph.menuOpen = YES;
-    self.statusItem.button.image = [glyph renderedImage];
-    [self.statusItem.button setNeedsDisplay:YES];
-    [self startAnimTimer];
-    [self silentlyRefreshJunkIfStale];
-}
-
-- (void)menuDidClose:(NSMenu *)menu {
-    ACStatusGlyph *glyph = (ACStatusGlyph *)self.statusGlyph;
-    glyph.menuOpen = NO;
-    self.statusItem.button.image = [glyph renderedImage];
-    [self.statusItem.button setNeedsDisplay:YES];
-    [self updateStatusItem];   // 顺带刷新液位与「是否值得动」
 }
 
 - (void)menuRescanJunk:(id)sender {
