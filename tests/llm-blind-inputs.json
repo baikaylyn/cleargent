@@ -1,0 +1,167 @@
+[
+  {
+    "name": "com.phoenix.video",
+    "location": "containers",
+    "sizeMB": 4230.3,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "Kingsoft",
+    "location": "appSupport",
+    "sizeMB": 17.6,
+    "children": [
+      "office6"
+    ]
+  },
+  {
+    "name": "PremiumSoft CyberTech",
+    "location": "appSupport",
+    "sizeMB": 3.7,
+    "children": [
+      "Navicat CC"
+    ]
+  },
+  {
+    "name": "com.cnspeedtest.globalspeed",
+    "location": "containers",
+    "sizeMB": 1.2,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "com.phoenix.video.appPushExtension",
+    "location": "containers",
+    "sizeMB": 0.5,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "SummaryGuard",
+    "location": "appSupport",
+    "sizeMB": 0.4,
+    "children": [
+      "0-全项目进度与构建汇总.md",
+      "1-文件整理记录.md",
+      "0-全项目进度与构建汇总.md.20261124",
+      "1-文件整理记录.md.20261124"
+    ]
+  },
+  {
+    "name": "com.phoenix.video",
+    "location": "groupContainers",
+    "sizeMB": 0.2,
+    "children": [
+      "Library",
+      ".com.apple.containermanagerd.metadata.plist",
+      "push_extension.plist"
+    ]
+  },
+  {
+    "name": "org.sparkle-project.Downloader",
+    "location": "containers",
+    "sizeMB": 0.1,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "imagetasks.iStatisticaHelper",
+    "location": "containers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "imagetasks.iStatisticaUtilities",
+    "location": "containers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "WheelHub",
+    "location": "appSupport",
+    "sizeMB": 0.0,
+    "children": [
+      "store.json"
+    ]
+  },
+  {
+    "name": "682161",
+    "location": "appSupport",
+    "sizeMB": 0.0,
+    "children": [
+      "TTPOrbuService"
+    ]
+  },
+  {
+    "name": "com.phoenix.video.WidgetExtension",
+    "location": "containers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "com.wuziqi.SenPlayer.WMGF43B6H4",
+    "location": "containers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist",
+      "Data"
+    ]
+  },
+  {
+    "name": "com.prect.NavicatPremium.scheduleGroup",
+    "location": "groupContainers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist"
+    ]
+  },
+  {
+    "name": "com.prect.Navicat.launcherGroup",
+    "location": "groupContainers",
+    "sizeMB": 0.0,
+    "children": [
+      ".com.apple.containermanagerd.metadata.plist"
+    ]
+  },
+  {
+    "name": "(null)",
+    "location": "appSupport",
+    "sizeMB": 0.0,
+    "children": [
+      "Documents"
+    ]
+  },
+  {
+    "name": "kotlin",
+    "location": "appSupport",
+    "sizeMB": 0.0,
+    "children": [
+      "daemon"
+    ]
+  },
+  {
+    "name": "爱思助手",
+    "location": "appSupport",
+    "sizeMB": 0.0,
+    "children": [
+      "QtWebEngine"
+    ]
+  }
+]

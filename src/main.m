@@ -69,6 +69,12 @@ static NSString *TrashLogPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"trash-log.json"];
 }
 
+// 废纸篓体积的每日采样：{"2026-11-24": 3221225472, ...}
+// 菜单栏的趋势小折线读它；每 10 分钟最多落一次盘，只留最近 60 天。
+static NSString *TrashHistoryPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"trash-history.json"];
+}
+
 static NSString *MimeForPath(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
     if ([ext isEqualToString:@"html"] || [ext isEqualToString:@"htm"]) return @"text/html";
@@ -115,6 +121,11 @@ static NSString *MimeForPath(NSString *path) {
 @property (nonatomic, strong) NSStatusItem *statusItem;   // 菜单栏：缓存总量 + 一键清理
 @property (nonatomic, copy) NSMenuItem *cleanHeader;      // 菜单栏里的总量文字
 @property (nonatomic, strong) NSMenuItem *quickCleanItem;
+// 废纸篓体积趋势：菜单里的自绘小折线 + 每日采样
+@property (nonatomic, strong) NSMenuItem *trendItem;
+@property (nonatomic, strong) id trendView;               // ACSparklineView
+@property (nonatomic, strong) NSMutableDictionary *trashHistory;
+@property (nonatomic, assign) NSTimeInterval lastTrashSampleAt;
 @property (nonatomic, assign) BOOL initialScanStarted;
 // 左上角废纸篓悬浮窗
 @property (nonatomic, strong) NSPanel *trashWidget;
@@ -124,6 +135,11 @@ static NSString *MimeForPath(NSString *path) {
 - (void)showMainWindow;
 - (void)setupStatusItem;
 - (void)updateStatusItem;
+- (void)loadTrashHistory;
+- (void)recordTrashSample:(unsigned long long)size;
+- (NSArray<NSNumber *> *)trashSeries:(NSInteger)days;
+- (NSString *)trendSummary:(NSArray<NSNumber *> *)series;
+- (void)updateTrendItem;
 - (void)startMenuRefreshTimer;
 - (void)silentlyRefreshJunkIfStale;
 - (void)menuQuickClean:(id)sender;
@@ -333,6 +349,142 @@ static void HandleTrashChanged(void) {
 }
 @end
 
+/* ---------------- 废纸篓趋势小折线 ---------------- */
+
+// 菜单里的自绘折线：面积 + 折线 + 末点，一眼看出"在涨还是在清"。
+// 不做坐标轴和刻度 —— 菜单项高度只有 46pt，刻度只会变成噪音。
+@interface ACSparklineView : NSView
+@property (nonatomic, copy) NSArray<NSNumber *> *values;
+@property (nonatomic, copy) NSString *headline;
+@property (nonatomic, copy) NSString *trailing;
+@end
+
+@implementation ACSparklineView
+
+- (BOOL)isFlipped { return YES; }
+
+- (void)drawRect:(NSRect)dirtyRect {
+    NSRect b = self.bounds;
+    NSDictionary *hAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:11 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor labelColor],
+    };
+    NSDictionary *tAttrs = @{
+        NSFontAttributeName: [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
+        NSForegroundColorAttributeName: [NSColor secondaryLabelColor],
+    };
+
+    [self.headline drawAtPoint:NSMakePoint(12, 2) withAttributes:hAttrs];
+    NSSize ts = [self.trailing sizeWithAttributes:tAttrs];
+    [self.trailing drawAtPoint:NSMakePoint(NSMaxX(b) - 12 - ts.width, 3) withAttributes:tAttrs];
+
+    NSRect plot = NSMakeRect(12, 20, b.size.width - 24, b.size.height - 28);
+    NSArray *vals = self.values ?: @[];
+
+    if (vals.count < 2) {
+        NSDictionary *eAttrs = @{
+            NSFontAttributeName: [NSFont systemFontOfSize:10],
+            NSForegroundColorAttributeName: [NSColor tertiaryLabelColor],
+        };
+        NSString *hint = @"再观察几天就能看出趋势";
+        NSSize es = [hint sizeWithAttributes:eAttrs];
+        [hint drawAtPoint:NSMakePoint(NSMidX(plot) - es.width / 2,
+                                      NSMidY(plot) - es.height / 2)
+           withAttributes:eAttrs];
+        return;
+    }
+
+    double mn = 1e18, mx = -1e18;
+    for (NSNumber *n in vals) {
+        double v = n.doubleValue;
+        if (v < mn) mn = v;
+        if (v > mx) mx = v;
+    }
+    if (mx - mn < 1.0) { mn -= 1.0; mx += 1.0; }
+
+    NSBezierPath *base = [NSBezierPath bezierPath];
+    [base moveToPoint:NSMakePoint(NSMinX(plot), NSMaxY(plot))];
+    [base lineToPoint:NSMakePoint(NSMaxX(plot), NSMaxY(plot))];
+    [[NSColor separatorColor] setStroke];
+    base.lineWidth = 1.0;
+    [base stroke];
+
+    NSUInteger n = vals.count;
+    NSBezierPath *line = [NSBezierPath bezierPath];
+    NSMutableArray<NSValue *> *points = [NSMutableArray arrayWithCapacity:n];
+    NSPoint lastPoint = NSZeroPoint;
+    for (NSUInteger i = 0; i < n; i++) {
+        CGFloat x = NSMinX(plot) + plot.size.width * (CGFloat)i / (CGFloat)(n - 1);
+        double v = [vals[i] doubleValue];
+        CGFloat y = NSMaxY(plot) - (CGFloat)((v - mn) / (mx - mn)) * plot.size.height;
+        NSPoint p = NSMakePoint(x, y);
+        if (i == 0) [line moveToPoint:p]; else [line lineToPoint:p];
+        [points addObject:[NSValue valueWithPoint:p]];
+        lastPoint = p;
+    }
+
+    // 跟主界面同一对强调色，菜单里的图不能还是系统默认蓝
+    NSColor *blue = [NSColor colorWithSRGBRed:0x5B / 255.0
+                                        green:0x8C / 255.0
+                                         blue:1.0 alpha:1.0];
+    NSColor *violet = [NSColor colorWithSRGBRed:0x8B / 255.0
+                                          green:0x5C / 255.0
+                                           blue:0xF6 / 255.0 alpha:1.0];
+
+    NSBezierPath *area = [line copy];
+    [area lineToPoint:NSMakePoint(NSMaxX(plot), NSMaxY(plot))];
+    [area lineToPoint:NSMakePoint(NSMinX(plot), NSMaxY(plot))];
+    [area closePath];
+    // isFlipped 下 angle:90 的起点落在视觉上方，正好让面积顶部浓、底部散掉
+    NSGradient *fill = [[NSGradient alloc] initWithColors:@[
+        [blue colorWithAlphaComponent:0.32],
+        [violet colorWithAlphaComponent:0.13],
+        [violet colorWithAlphaComponent:0.0],
+    ]];
+    [fill drawInBezierPath:area angle:90];
+
+    // 外发光：先描一条更宽、更淡的线，从主线边缘透出来
+    NSShadow *glow = [[NSShadow alloc] init];
+    glow.shadowColor = [blue colorWithAlphaComponent:0.65];
+    glow.shadowBlurRadius = 6.0;
+    glow.shadowOffset = NSMakeSize(0, 0);
+    [NSGraphicsContext saveGraphicsState];
+    [glow set];
+    [[blue colorWithAlphaComponent:0.5] setStroke];
+    line.lineWidth = 3.4;
+    line.lineJoinStyle = NSLineJoinStyleRound;
+    line.lineCapStyle = NSLineCapStyleRound;
+    [line stroke];
+    [NSGraphicsContext restoreGraphicsState];
+
+    // 主线渐变：NSBezierPath 的 CGPath 属性 14.0 才有，部署目标是 11，
+    // 所以逐段插值描边——圆头圆角接起来，视觉上就是一条连续的蓝→紫线
+    for (NSUInteger i = 0; i + 1 < points.count; i++) {
+        CGFloat t = (CGFloat)i / (CGFloat)(points.count - 1);
+        NSColor *c = [blue blendedColorWithFraction:t ofColor:violet];
+        NSBezierPath *seg = [NSBezierPath bezierPath];
+        [seg moveToPoint:points[i].pointValue];
+        [seg lineToPoint:points[i + 1].pointValue];
+        seg.lineWidth = 1.7;
+        seg.lineCapStyle = NSLineCapStyleRound;
+        [c setStroke];
+        [seg stroke];
+    }
+
+    // 末点：光晕 + 实心核 + 一点白高光，像真的亮着
+    NSRect halo = NSMakeRect(lastPoint.x - 5.5, lastPoint.y - 5.5, 11, 11);
+    [[blue colorWithAlphaComponent:0.25] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:halo] fill];
+    NSRect core = NSMakeRect(lastPoint.x - 3, lastPoint.y - 3, 6, 6);
+    [violet setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:core] fill];
+    NSRect spec = NSMakeRect(lastPoint.x - 1.1, lastPoint.y - 1.1, 2.2, 2.2);
+    [[NSColor whiteColor] setFill];
+    [[NSBezierPath bezierPathWithOvalInRect:spec] fill];
+}
+
+@end
+
 @implementation AppController
 
 /* ---------------- 启动 ---------------- */
@@ -530,6 +682,19 @@ static NSImage *MenuBarIcon(void) {
 
     [menu addItem:[NSMenuItem separatorItem]];
 
+    // 废纸篓趋势：自绘折线，点一下直接打开废纸篓
+    ACSparklineView *spark = [[ACSparklineView alloc] initWithFrame:NSMakeRect(0, 0, 264, 48)];
+    self.trendView = spark;
+    NSMenuItem *trend = [[NSMenuItem alloc] init];
+    trend.view = spark;
+    trend.target = self;
+    trend.action = @selector(openTrash:);
+    trend.toolTip = @"废纸篓体积的每日采样，点一下打开废纸篓";
+    self.trendItem = trend;
+    [menu addItem:trend];
+
+    [menu addItem:[NSMenuItem separatorItem]];
+
     NSMenuItem *trash = [[NSMenuItem alloc] initWithTitle:@"清空废纸篓…"
                                                    action:@selector(emptyTrash:)
                                             keyEquivalent:@""];
@@ -571,6 +736,9 @@ static NSImage *MenuBarIcon(void) {
     }
     self.quickCleanItem.enabled = safeCount > 0;
 
+    // 趋势与缓存总量无关：即使没有可清理项也要刷新
+    [self updateTrendItem];
+
     // 菜单栏始终显示一个体积：优先「可清理」；没有可清理项时退回缓存总量，
     // 并用灰色表示这些缓存属于运行中的应用、当前不能一键清理。
     unsigned long long shown = safeCount ? safeBytes : totalBytes;
@@ -596,6 +764,95 @@ static NSImage *MenuBarIcon(void) {
                 NSForegroundColorAttributeName: color,
             }];
     self.statusItem.button.attributedTitle = title;
+}
+
+/* ---------------- 废纸篓体积趋势 ---------------- */
+
+- (void)loadTrashHistory {
+    NSData *data = [NSData dataWithContentsOfFile:TrashHistoryPath()];
+    id obj = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    self.trashHistory = [obj isKindOfClass:[NSDictionary class]]
+        ? [obj mutableCopy] : [NSMutableDictionary dictionary];
+}
+
+// 每天最多记一个点，且 10 分钟内不重复落盘：这是菜单栏小工具，不该为了统计去打扰磁盘
+- (void)recordTrashSample:(unsigned long long)size {
+    NSTimeInterval now = [[NSDate date] timeIntervalSince1970];
+    if (self.lastTrashSampleAt > 0 && now - self.lastTrashSampleAt < 600) return;
+    self.lastTrashSampleAt = now;
+    if (!self.trashHistory) [self loadTrashHistory];
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    df.dateFormat = @"yyyy-MM-dd";
+    NSString *key = [df stringFromDate:[NSDate date]];
+
+    NSNumber *prev = self.trashHistory[key];
+    if (prev && prev.unsignedLongLongValue == size) return;   // 今天没变化就不写
+
+    self.trashHistory[key] = @(size);
+
+    if (self.trashHistory.count > 60) {
+        NSArray *keys = [self.trashHistory.allKeys sortedArrayUsingSelector:@selector(compare:)];
+        for (NSUInteger i = 0; i + 60 < keys.count; i++) {
+            [self.trashHistory removeObjectForKey:keys[i]];
+        }
+    }
+
+    NSData *data = [NSJSONSerialization dataWithJSONObject:self.trashHistory
+                                                  options:0 error:NULL];
+    [data writeToFile:TrashHistoryPath() atomically:YES];
+}
+
+- (NSArray<NSNumber *> *)trashSeries:(NSInteger)days {
+    if (!self.trashHistory) [self loadTrashHistory];
+    NSArray *keys = [self.trashHistory.allKeys sortedArrayUsingSelector:@selector(compare:)];
+    if (days > 0 && (NSInteger)keys.count > days) {
+        keys = [keys subarrayWithRange:NSMakeRange(keys.count - days, days)];
+    }
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSString *k in keys) {
+        id v = self.trashHistory[k];
+        if ([v isKindOfClass:[NSNumber class]]) [out addObject:v];
+    }
+    return out;
+}
+
+// 用一句话说清趋势：涨了多少、掉了多少，比画坐标轴好读
+- (NSString *)trendSummary:(NSArray<NSNumber *> *)series {
+    if (series.count < 2) return @"积累中";
+    double first = series.firstObject.doubleValue;
+    double last = series.lastObject.doubleValue;
+    if (first <= 0) return last > 0 ? @"今日有新增" : @"空";
+    double d = (last - first) / first * 100.0;
+    if (fabs(d) < 1.0) return @"基本持平";
+    return [NSString stringWithFormat:@"较首日 %@%.0f%%", d > 0 ? @"+" : @"", d];
+}
+
+- (void)updateTrendItem {
+    ACSparklineView *view = (ACSparklineView *)self.trendView;
+    if (!view) return;
+
+    NSArray<NSNumber *> *series = [self trashSeries:14];
+    NSString *summary = [self trendSummary:series];
+    view.values = series;
+    view.headline = [NSString stringWithFormat:@"废纸篓 %@",
+                     self.lastKnownSize ? MenuBarSizeText(self.lastKnownSize) : @"—"];
+    view.trailing = series.count >= 2
+        ? [NSString stringWithFormat:@"近 %lu 天 · %@", (unsigned long)series.count, summary]
+        : summary;
+    view.toolTip = [NSString stringWithFormat:
+        @"废纸篓体积的每日采样\n最新：%@\n%@\n共 %lu 个采样点",
+        self.lastKnownSize ? HumanSize(self.lastKnownSize) : @"未知",
+        summary, (unsigned long)series.count];
+    [view setNeedsDisplay:YES];
+
+    // 状态项上也挂一句趋势，鼠标停在菜单栏图标上就能看到
+    if (self.statusItem) {
+        self.statusItem.button.toolTip = [NSString stringWithFormat:
+            @"废纸篓 %@ · %@",
+            self.lastKnownSize ? HumanSize(self.lastKnownSize) : @"未知", summary];
+    }
 }
 
 // 缓存体积不是每秒统计出来的（全量重算很重），但也不该一直停在启动时那份结果：
@@ -759,6 +1016,9 @@ static NSImage *MenuBarIcon(void) {
 
     // 只要废纸篓里有东西就显示悬浮窗
     [self updateTrashWidgetCount:count size:size];
+
+    // 顺手记一个每日采样，菜单栏的趋势折线用它（内部有节流，不会频繁写盘）
+    [self recordTrashSample:size];
 }
 
 // 递归统计体积；目录要逐层走，attributesOfItem 只给目录自身的大小
@@ -815,12 +1075,49 @@ static NSImage *MenuBarIcon(void) {
     [bg addSubview:fx];
     [panel setContentView:bg];
 
-    // 左侧灰色圆角块 + 白色垃圾桶
+    // 卡片顶边一道内高光，把"玻璃片"的厚度做出来
+    NSView *cardHi = [[NSView alloc] initWithFrame:NSMakeRect(1, h - 1, w - 2, 1)];
+    cardHi.wantsLayer = YES;
+    cardHi.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.16].CGColor;
+    [bg addSubview:cardHi];
+
+    // 跟主界面同一对强调色
+    NSColor *blue = [NSColor colorWithSRGBRed:0x5B / 255.0
+                                        green:0x8C / 255.0
+                                         blue:1.0 alpha:1.0];
+    NSColor *violet = [NSColor colorWithSRGBRed:0x8B / 255.0
+                                          green:0x5C / 255.0
+                                           blue:0xF6 / 255.0 alpha:1.0];
+
+    // 左侧图标块：玻璃渐变 + 外发光，不再是一块死灰
     NSView *tile = [[NSView alloc] initWithFrame:NSMakeRect(16, 19, 42, 42)];
     tile.wantsLayer = YES;
-    tile.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.14].CGColor;
     tile.layer.cornerRadius = 11;
+    tile.layer.masksToBounds = NO;
+    tile.layer.shadowColor = blue.CGColor;
+    tile.layer.shadowOpacity = 0.55;
+    tile.layer.shadowRadius = 12;
+    tile.layer.shadowOffset = CGSizeMake(0, 2);
     [bg addSubview:tile];
+
+    NSView *tileFill = [[NSView alloc] initWithFrame:tile.bounds];
+    tileFill.wantsLayer = YES;
+    tileFill.layer.cornerRadius = 11;
+    tileFill.layer.masksToBounds = YES;
+    CAGradientLayer *tileGrad = [CAGradientLayer layer];
+    tileGrad.frame = tileFill.bounds;
+    tileGrad.startPoint = CGPointMake(0, 0);
+    tileGrad.endPoint = CGPointMake(1, 1);
+    tileGrad.colors = @[
+        (id)[blue colorWithAlphaComponent:0.42].CGColor,
+        (id)[violet colorWithAlphaComponent:0.30].CGColor,
+    ];
+    [tileFill.layer addSublayer:tileGrad];
+    NSView *tileHi = [[NSView alloc] initWithFrame:NSMakeRect(0, 41, 42, 1)];
+    tileHi.wantsLayer = YES;
+    tileHi.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.24].CGColor;
+    [tileFill addSubview:tileHi];
+    [tile addSubview:tileFill];
 
     NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(9, 9, 24, 24)];
     icon.image = [NSImage imageWithSystemSymbolName:@"trash.fill"
@@ -844,16 +1141,23 @@ static NSImage *MenuBarIcon(void) {
     [bg addSubview:sub];
     self.widgetSub = sub;
 
-    // 蓝色胶囊「清空」按钮
+    // 蓝→紫渐变胶囊「清空」按钮，带一层外发光
     ACFeedbackButton *empty = [[ACFeedbackButton alloc] initWithFrame:NSMakeRect(w - 78, 25, 62, 30)];
     empty.bordered = NO;
     empty.wantsLayer = YES;
-    empty.layer.backgroundColor = [NSColor colorWithSRGBRed:0x0A / 255.0
-                                                      green:0x84 / 255.0
-                                                       blue:1.0
-                                                      alpha:1.0].CGColor;
     empty.layer.cornerRadius = 15;
-    empty.layer.masksToBounds = YES;
+    empty.layer.masksToBounds = NO;
+    empty.layer.shadowColor = blue.CGColor;
+    empty.layer.shadowOpacity = 0.8;
+    empty.layer.shadowRadius = 12;
+    empty.layer.shadowOffset = CGSizeMake(0, 3);
+    CAGradientLayer *btnGrad = [CAGradientLayer layer];
+    btnGrad.frame = empty.bounds;
+    btnGrad.cornerRadius = 15;
+    btnGrad.startPoint = CGPointMake(0, 0);
+    btnGrad.endPoint = CGPointMake(1, 1);
+    btnGrad.colors = @[(id)blue.CGColor, (id)violet.CGColor];
+    [empty.layer insertSublayer:btnGrad atIndex:0];
     empty.attributedTitle = [[NSAttributedString alloc] initWithString:@"清空" attributes:@{
         NSFontAttributeName: [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold],
         NSForegroundColorAttributeName: [NSColor whiteColor],
@@ -884,15 +1188,33 @@ static NSImage *MenuBarIcon(void) {
 // 只要废纸篓里有东西就显示；清空或手动关掉后收起
 - (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size {
     if (count <= 0 || self.widgetDismissed) {
-        [self.trashWidget orderOut:nil];
+        [self hideTrashWidgetAnimated];
         return;
     }
     [self setupTrashWidget];
     self.widgetSub.stringValue = [NSString stringWithFormat:@"%ld 项 · %@",
                                   (long)count, HumanSize(size)];
     if (!self.trashWidget.isVisible) {
+        self.trashWidget.alphaValue = 0.0;
         [self.trashWidget orderFrontRegardless];   // 显示但不抢焦点
+        [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+            ctx.duration = 0.30;
+            ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseOut];
+            self.trashWidget.animator.alphaValue = 1.0;
+        } completionHandler:nil];
     }
+}
+
+- (void)hideTrashWidgetAnimated {
+    if (!self.trashWidget || !self.trashWidget.isVisible) return;
+    [NSAnimationContext runAnimationGroup:^(NSAnimationContext *ctx) {
+        ctx.duration = 0.18;
+        ctx.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseIn];
+        self.trashWidget.animator.alphaValue = 0.0;
+    } completionHandler:^{
+        // 淡出期间废纸篓可能又有东西了，只有确实还透明才真正收起
+        if (self.trashWidget.alphaValue < 0.05) [self.trashWidget orderOut:nil];
+    }];
 }
 
 - (void)widgetEmptyTrash:(id)sender {
@@ -902,7 +1224,7 @@ static NSImage *MenuBarIcon(void) {
 - (void)hideTrashWidget:(id)sender {
     // 只收起当前这次；废纸篓内容再变化时会重新出现
     self.widgetDismissed = YES;
-    [self.trashWidget orderOut:nil];
+    [self hideTrashWidgetAnimated];
 }
 
 // 每 20 秒对一次账：用户在 Finder 里清空了，菜单栏数字要跟上
@@ -1018,18 +1340,39 @@ static NSImage *MenuBarIcon(void) {
     [cfg.userContentController addScriptMessageHandler:self name:@"os"];
 
     NSRect frame = NSMakeRect(0, 0, 1220, 820);
+    // 去掉那一整条原生标题栏：红绿灯保留，标题隐藏，内容一直铺到窗口顶部
     NSWindowStyleMask mask = NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable;
+                             NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable |
+                             NSWindowStyleMaskFullSizeContentView;
     self.window = [[NSWindow alloc] initWithContentRect:frame
                                               styleMask:mask
                                                 backing:NSBackingStoreBuffered
                                                   defer:NO];
     self.window.title = @"ClearGent";
+    self.window.titleVisibility = NSWindowTitleHidden;
+    self.window.titlebarAppearsTransparent = YES;
+    self.window.opaque = NO;
+    self.window.backgroundColor = [NSColor clearColor];
     self.window.minSize = NSMakeSize(940, 560);
     self.window.releasedWhenClosed = NO;
+    self.window.contentView.wantsLayer = YES;
+    self.window.contentView.layer.cornerRadius = 14;
+    self.window.contentView.layer.masksToBounds = YES;
     [self.window center];
 
+    // 窗口背后一层系统毛玻璃。HTML 里的半透明层得有东西可透，
+    // 不然「玻璃感」只是几层半透明灰。
+    NSVisualEffectView *vibrancy = [[NSVisualEffectView alloc] initWithFrame:frame];
+    vibrancy.material = NSVisualEffectMaterialUnderWindowBackground;
+    vibrancy.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    vibrancy.state = NSVisualEffectStateActive;
+    vibrancy.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+    vibrancy.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [self.window.contentView addSubview:vibrancy];
+
     self.web = [[WKWebView alloc] initWithFrame:frame configuration:cfg];
+    // WKWebView 默认画不透明背景，关掉才能透出后面那层毛玻璃
+    [self.web setValue:@NO forKey:@"drawsBackground"];
     self.web.UIDelegate = self;
     self.web.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     [self.window.contentView addSubview:self.web];
@@ -1045,6 +1388,7 @@ static NSImage *MenuBarIcon(void) {
 
     [self startPendingWatch];
     [self startTrashWatch];
+    [self loadTrashHistory];
     [self setupStatusItem];
     [self startMenuRefreshTimer];
     [self startTrashSweep];

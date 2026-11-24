@@ -1,0 +1,135 @@
+[
+  {
+    "n": 1,
+    "name": "com.phoenix.video",
+    "model": "视频类应用的沙盒容器，Data 里是应用数据",
+    "local": "视频应用数据",
+    "conf": "high"
+  },
+  {
+    "n": 2,
+    "name": "Kingsoft",
+    "model": "金山软件的数据目录；office6 是 WPS Office 的内部版本目录，应该是 WPS 残留",
+    "local": "WPS Office",
+    "conf": "high"
+  },
+  {
+    "n": 3,
+    "name": "PremiumSoft CyberTech",
+    "model": "子目录直接写着 Navicat CC，是 Navicat 数据库工具的数据",
+    "local": "Navicat 数据库工具",
+    "conf": "high"
+  },
+  {
+    "n": 4,
+    "name": "com.cnspeedtest.globalspeed",
+    "model": "网速测试类应用的沙盒容器",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 5,
+    "name": "com.phoenix.video.appPushExtension",
+    "model": "视频应用的推送扩展组件容器",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 6,
+    "name": "SummaryGuard",
+    "model": "某个汇总/守护工具生成的归档文件，看起来是中文文档的备份",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 7,
+    "name": "com.phoenix.video",
+    "model": "视频应用的共享容器，含推送扩展配置",
+    "local": "视频应用数据",
+    "conf": "high"
+  },
+  {
+    "n": 8,
+    "name": "org.sparkle-project.Downloader",
+    "model": "Sparkle 是 macOS 常用更新框架，这是它的下载器缓存",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 9,
+    "name": "imagetasks.iStatisticaHelper",
+    "model": "从名字看是 iStatistica 系统监控工具的辅助程序",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 10,
+    "name": "imagetasks.iStatisticaUtilities",
+    "model": "同上，iStatistica 的工具组件",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 11,
+    "name": "WheelHub",
+    "model": "某个叫 WheelHub 的滚轮/窗口工具的配置目录，store.json 可能存偏好",
+    "local": "窗口管理工具数据",
+    "conf": "high"
+  },
+  {
+    "n": 12,
+    "name": "682161",
+    "model": "纯数字目录名，无法判断；子目录 TTPOrbuService 像某个后台服务",
+    "local": "后台服务状态缓存",
+    "conf": "high"
+  },
+  {
+    "n": 13,
+    "name": "com.phoenix.video.WidgetExtension",
+    "model": "视频应用的小组件扩展容器",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 14,
+    "name": "com.wuziqi.SenPlayer.WMGF43B6H4",
+    "model": "某个播放器（ SenPlayer ）的容器，后缀像设备标识",
+    "local": "未列出",
+    "conf": "排除"
+  },
+  {
+    "n": 15,
+    "name": "com.prect.NavicatPremium.scheduleGroup",
+    "model": "Navicat Premium 的计划任务共享数据",
+    "local": "Navicat 数据库工具",
+    "conf": "high"
+  },
+  {
+    "n": 16,
+    "name": "com.prect.Navicat.launcherGroup",
+    "model": "Navicat 启动器组件的共享数据",
+    "local": "Navicat 数据库工具",
+    "conf": "high"
+  },
+  {
+    "n": 17,
+    "name": "(null)",
+    "model": "目录名异常，无法判断用途；Documents 里可能有文档",
+    "local": "设备标识 SDK 数据",
+    "conf": "high"
+  },
+  {
+    "n": 18,
+    "name": "kotlin",
+    "model": "Kotlin 编译器的守护进程数据",
+    "local": "Kotlin 编译守护进程",
+    "conf": "high"
+  },
+  {
+    "n": 19,
+    "name": "爱思助手",
+    "model": "iOS 设备管理工具，QtWebEngine 是其内置浏览器内核的缓存",
+    "local": "Qt 桌面应用数据",
+    "conf": "high"
+  }
+]
