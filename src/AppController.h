@@ -64,16 +64,6 @@
 @property (nonatomic, assign) BOOL widgetDismissed;   // 手动关掉后先不弹，废纸篓内容变化再出现
 - (void)maybeInitialScan;
 - (void)showMainWindow;
-- (void)loadTrashHistory;
-- (void)recordTrashSample:(unsigned long long)size;
-- (NSArray<NSNumber *> *)trashSeries:(NSInteger)days;
-- (NSString *)trendSummary:(NSArray<NSNumber *> *)series;
-- (void)updateTrendItem;
-- (void)startMenuRefreshTimer;
-- (void)silentlyRefreshJunkIfStale;
-- (void)menuQuickClean:(id)sender;
-- (void)menuRescanJunk:(id)sender;
-- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
 - (NSArray *)whitelist;
 - (void)writeWhitelist:(NSArray *)list;
 - (NSArray *)readTrashLog;
@@ -83,8 +73,6 @@
 - (void)noteTrashPaths:(NSArray *)paths;
 - (void)notifyTrashed:(NSDictionary *)payload;
 - (void)startTrashSweep;
-- (void)refreshTrashState;
-- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
 - (void)emptyTrash:(id)sender;
 - (BOOL)emptyTrashDirectly;
 - (void)afterEmptyTrash;

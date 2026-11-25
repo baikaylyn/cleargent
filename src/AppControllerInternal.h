@@ -98,3 +98,10 @@
 - (void)closeMenuPanel;
 - (void)updateStatusItem;
 @end
+
+/// 趋势与废纸篓状态（实现见 AppController+Trend.m）
+@interface AppController (Trend)
+- (NSArray<NSString *> *)trashContents;
+- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
+- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
+@end
