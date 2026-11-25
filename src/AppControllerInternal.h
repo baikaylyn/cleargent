@@ -105,3 +105,14 @@
 - (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
 - (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
 @end
+
+/// 废纸篓悬浮窗（实现见 AppController+TrashWidget.m）
+@interface AppController (TrashWidget)
+- (void)startTrashSweep;
+- (void)emptyTrash:(id)sender;
+- (BOOL)emptyTrashDirectly;
+- (void)afterEmptyTrash;
+- (void)setupTrashWidget;
+- (void)widgetEmptyTrash:(id)sender;
+- (void)hideTrashWidget:(id)sender;
+@end
