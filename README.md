@@ -42,9 +42,9 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。
 
-![ClearGent 主界面](.screenshots/cleargent-ui.png)
+![ClearGent 主界面](.screenshots/cleargent-main.png)
 
-> 上图为界面示意图（按实际布局重绘，非实机截屏，数值仅作示例）。当前版本 1.3（build 6），界面以实际运行为准。
+> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.3（build 6）。
 
 ## 系统要求
 
