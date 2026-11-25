@@ -117,8 +117,8 @@
 - (void)hideTrashWidget:(id)sender;
 @end
 
-/// 启动装配与后台常驻（实现见 AppController+Lifecycle.m）
-@interface AppController (Lifecycle)
+/// 仍在 AppController.m / 其它分类里实现、但 +(Lifecycle) 要调的方法
+@interface AppController ()
 - (void)buildMenu;
 - (void)startTrashWatch;
 - (void)startPendingWatch;
