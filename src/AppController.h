@@ -69,7 +69,5 @@
 - (NSArray *)readTrashLog;
 - (void)writeTrashLog:(NSArray *)log;
 - (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
-- (BOOL)isStartupReplay;
-- (void)noteTrashPaths:(NSArray *)paths;
 - (void)notifyTrashed:(NSDictionary *)payload;
 @end
