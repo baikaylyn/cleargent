@@ -23,3 +23,64 @@
 - (void)handleReveal:(NSString *)path ident:(NSNumber *)ident;
 - (void)handleTrash:(NSArray *)paths ident:(NSNumber *)ident;
 @end
+
+/// 扫描编排（实现见 AppController+Scan.m）
+@interface AppController (Scan)
+- (void)startScan:(NSNumber *)ident mode:(NSString *)mode;
+- (void)saveScanCache;
+- (void)saveScanCacheForMode:(NSString *)mode;
+- (NSMutableDictionary *)defaultStateForMode:(NSString *)mode;
+- (NSMutableDictionary *)stateForMode:(NSString *)mode;
+- (NSMutableDictionary *)loadStateAtPath:(NSString *)path mode:(NSString *)mode;
+- (void)switchMode:(NSString *)mode;
+- (NSString *)cachePathForMode:(NSString *)mode;
+@end
+
+/// 其余内部方法：菜单、废纸篓、撤销、卸载、状态项等（实现分散在各文件）
+@interface AppController (Internal)
+- (void)maybeInitialScan;
+- (void)showMainWindow;
+- (void)setupStatusItem;
+- (void)setupMenuPanel;
+- (void)toggleMenuPanel:(id)sender;
+- (void)openMenuPanel;
+- (void)closeMenuPanel;
+- (void)updateStatusItem;
+- (void)loadTrashHistory;
+- (void)recordTrashSample:(unsigned long long)size;
+- (NSArray<NSNumber *> *)trashSeries:(NSInteger)days;
+- (NSString *)trendSummary:(NSArray<NSNumber *> *)series;
+- (void)updateTrendItem;
+- (void)startMenuRefreshTimer;
+- (void)silentlyRefreshJunkIfStale;
+- (void)menuQuickClean:(id)sender;
+- (void)menuRescanJunk:(id)sender;
+- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
+- (void)handleUninstall:(NSDictionary *)payload ident:(NSNumber *)ident;
+- (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident;
+- (void)quitApplicationWithBundleId:(NSString *)bundleId;
+- (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
+- (NSArray *)whitelist;
+- (void)writeWhitelist:(NSArray *)list;
+- (NSArray *)readTrashLog;
+- (void)writeTrashLog:(NSArray *)log;
+- (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
+- (void)handleTrashInfo:(NSNumber *)ident;
+- (void)handleEmptyTrash:(NSNumber *)ident;
+- (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
+- (void)handleHistory:(NSNumber *)ident;
+- (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
+- (BOOL)isStartupReplay;
+- (void)noteTrashPaths:(NSArray *)paths;
+- (void)notifyTrashed:(NSDictionary *)payload;
+- (void)startTrashSweep;
+- (void)refreshTrashState;
+- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
+- (void)emptyTrash:(id)sender;
+- (BOOL)emptyTrashDirectly;
+- (void)afterEmptyTrash;
+- (void)setupTrashWidget;
+- (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size;
+- (void)widgetEmptyTrash:(id)sender;
+- (void)hideTrashWidget:(id)sender;
+@end
