@@ -67,7 +67,6 @@
 - (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
 - (void)handleHistory:(NSNumber *)ident;
 - (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
-- (void)notifyTrashed:(NSDictionary *)payload;
 - (void)startTrashSweep;
 - (void)refreshTrashState;
 - (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
@@ -110,7 +109,6 @@
 
 /// 仍在 AppController.m / 其它分类里实现、但 +(Lifecycle) 要调的方法
 @interface AppController ()
-- (void)setPendingForPath:(NSString *)path;
 @end
 
 /// 实时废纸篓监听（实现见 AppController+TrashWatch.m）
@@ -138,4 +136,10 @@
 - (NSArray *)whitelist;
 - (void)writeTrashLog:(NSArray *)log;
 - (void)writeWhitelist:(NSArray *)list;
+@end
+
+/// 进程入口（实现见 AppController+Entry.m）
+@interface AppController (Entry)
+- (void)notifyTrashed:(NSDictionary *)payload;
+- (void)setPendingForPath:(NSString *)path;
 @end
