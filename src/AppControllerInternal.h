@@ -38,8 +38,6 @@
 
 /// 其余内部方法：菜单、废纸篓、撤销、卸载、状态项等（实现分散在各文件）
 @interface AppController (Internal)
-- (void)maybeInitialScan;
-- (void)showMainWindow;
 - (void)setupStatusItem;
 - (void)setupMenuPanel;
 - (void)toggleMenuPanel:(id)sender;
@@ -117,7 +115,6 @@
 
 /// 仍在 AppController.m / 其它分类里实现、但 +(Lifecycle) 要调的方法
 @interface AppController ()
-- (void)buildMenu;
 - (void)setPendingForPath:(NSString *)path;
 @end
 
@@ -128,4 +125,13 @@
 - (void)startPendingWatch;
 - (BOOL)isStartupReplay;
 - (void)noteTrashPaths:(NSArray *)paths;
+@end
+
+/// 菜单构建与进程生命周期（实现见 AppController+Runtime.m）
+@interface AppController (Runtime)
+- (void)buildMenu;
+- (void)maybeInitialScan;
+- (void)showMainWindow;
+- (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender;
+- (void)applicationWillTerminate:(NSNotification *)note;
 @end
