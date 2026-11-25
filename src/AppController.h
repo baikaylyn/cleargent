@@ -62,10 +62,5 @@
 @property (nonatomic, strong) NSPanel *trashWidget;
 @property (nonatomic, strong) NSTextField *widgetSub;
 @property (nonatomic, assign) BOOL widgetDismissed;   // 手动关掉后先不弹，废纸篓内容变化再出现
-- (NSArray *)whitelist;
-- (void)writeWhitelist:(NSArray *)list;
-- (NSArray *)readTrashLog;
-- (void)writeTrashLog:(NSArray *)log;
-- (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
 - (void)notifyTrashed:(NSDictionary *)payload;
 @end

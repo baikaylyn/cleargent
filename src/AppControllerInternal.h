@@ -58,14 +58,9 @@
 - (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident;
 - (void)quitApplicationWithBundleId:(NSString *)bundleId;
 - (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
-- (NSArray *)whitelist;
 - (void)setCleanHeaderText:(NSString *)text;
 - (void)openTrash:(id)sender;
 - (BOOL)isAllowedPath:(NSString *)path;
-- (BOOL)isWhitelistablePath:(NSString *)path;
-- (void)writeWhitelist:(NSArray *)list;
-- (NSArray *)readTrashLog;
-- (void)writeTrashLog:(NSArray *)log;
 - (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
 - (void)handleTrashInfo:(NSNumber *)ident;
 - (void)handleEmptyTrash:(NSNumber *)ident;
@@ -134,4 +129,13 @@
 - (void)showMainWindow;
 - (BOOL)applicationShouldTerminateAfterLastWindowClosed:(NSApplication *)sender;
 - (void)applicationWillTerminate:(NSNotification *)note;
+@end
+
+/// Whitelist（实现见 AppController+Whitelist.m）
+@interface AppController (Whitelist)
+- (BOOL)isWhitelistablePath:(NSString *)path;
+- (NSArray *)readTrashLog;
+- (NSArray *)whitelist;
+- (void)writeTrashLog:(NSArray *)log;
+- (void)writeWhitelist:(NSArray *)list;
 @end
