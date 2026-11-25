@@ -1,51 +1,70 @@
 #!/bin/bash
-# ClearGent 回归验收：纯函数单测 + 包内副本一致 + 签名
+# ClearGent 回归验收：python 单测 + ObjC 离屏自检 + 金标画板 + 副本一致 + 签名
 #
-#   ./verify.sh          全跑
-#   ./verify.sh --build  先 ./build.sh 再验收（会把 app/ 重新拷进包内）
+#   ./verify.sh          只跑验收（缺测试二进制时才编译）
+#   ./verify.sh --build  强制用 build_test.sh 重编测试二进制
 #
-# 退出码：0 全绿；1 有失败。
+# 注意：绝不调用 ./build.sh —— 那个脚本会杀掉现役实例并安装到 /Applications。
+# 退出码：0 全绿；1 有失败；2 编译失败。
 set -uo pipefail
 cd "$(dirname "$0")"
 
 APP="ClearGent.app"
+BIN="build/ClearGent-test"
+GOLDEN="tests/golden/menu-sheet.png"
+OUT="tests/out"
 FAIL=0
+mkdir -p "$OUT"
 
 if [ "${1:-}" = "--build" ]; then
-    echo "== 先构建 =="
-    ./build.sh || exit 2
+    ./build_test.sh || exit 2
+elif [ ! -x "$BIN" ] || [ src/main.m -nt "$BIN" ]; then
+    echo "== 测试二进制缺失或过期，先编译 =="
+    ./build_test.sh || exit 2
 fi
 
-echo "① 纯函数单测"
-if PYTHONPATH=app python3 -m unittest discover -s tests -p "test_*.py" -q 2>&1 | tail -3; then
+echo "① python 纯函数单测"
+if PYTHONPATH=app python3 -m unittest discover -s tests -p "test_*.py" -q 2>&1 | tail -2; then
     :
 else
     echo "   ✗ 单测未通过"
     FAIL=1
 fi
 
-echo "② 包内 python 副本与源码一致"
+echo "② ObjC 离屏自检（--selftest）"
+SELF="$("$BIN" --selftest "$OUT/menu-sheet.png" 2>&1)"
+RC=$?
+echo "$SELF" | grep -c "✓" | sed 's/^/   通过项：/'
+if [ "$RC" -ne 0 ] || echo "$SELF" | grep -q "✗"; then
+    echo "$SELF" | grep "✗" | sed 's/^/   /'
+    echo "   ✗ 自检存在失败项（exit=$RC）"
+    FAIL=1
+else
+    echo "   PASS"
+fi
+
+echo "③ 金标画板比对"
+if cmp -s "$GOLDEN" "$OUT/menu-sheet.png"; then
+    echo "   一致"
+else
+    echo "   ✗ 画板与金标不一致（新图: $OUT/menu-sheet.png，金标: $GOLDEN）"
+    FAIL=1
+fi
+
+echo "④ 包内 python 副本一致"
 if [ -d "$APP/Contents/Resources/app" ]; then
     drift=0
     for f in app/*.py; do
         b="$(basename "$f")"
-        if ! cmp -s "$f" "$APP/Contents/Resources/app/$b"; then
-            echo "   ✗ $b 与包内不一致"
-            drift=1
-        fi
+        cmp -s "$f" "$APP/Contents/Resources/app/$b" || { echo "   ✗ $b 与包内不一致"; drift=1; }
     done
-    if [ "$drift" -eq 0 ]; then
-        echo "   一致"
-    else
-        echo "   先跑 ./build.sh 重新拷入"
-        FAIL=1
-    fi
+    [ "$drift" -eq 0 ] && echo "   一致" || { echo "   先跑 ./build.sh 重新拷入"; FAIL=1; }
 else
     echo "   ✗ 缺少 $APP/Contents/Resources/app"
     FAIL=1
 fi
 
-echo "③ 签名"
+echo "⑤ 签名"
 if codesign --verify --deep --strict "$APP" 2>/dev/null; then
     echo "   PASS"
 else
