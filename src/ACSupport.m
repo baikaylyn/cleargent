@@ -1,0 +1,78 @@
+//
+//  ACSupport.m
+//  ClearGent
+//
+//  路径与 MIME 辅助，实现逐字未改；仅去掉文件级 static。
+//
+
+#import "ACSupport.h"
+
+NSString *MimeForPath(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    if ([ext isEqualToString:@"html"] || [ext isEqualToString:@"htm"]) return @"text/html";
+    if ([ext isEqualToString:@"css"]) return @"text/css";
+    if ([ext isEqualToString:@"js"]) return @"text/javascript";
+    if ([ext isEqualToString:@"svg"]) return @"image/svg+xml";
+    if ([ext isEqualToString:@"png"]) return @"image/png";
+    if ([ext isEqualToString:@"json"]) return @"application/json";
+    return @"application/octet-stream";
+}
+
+NSString *TrashHistoryPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"trash-history.json"];
+}
+
+NSString *TrashLogPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"trash-log.json"];
+}
+
+NSString *WhitelistPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"whitelist.json"];
+}
+
+NSString *UsageCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-usage-scan.json"];
+}
+
+NSString *UninstallCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-uninstall-scan.json"];
+}
+
+NSString *JunkCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-junk-scan.json"];
+}
+
+NSString *ScanCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-scan.json"];
+}
+
+NSString *AppSupportDir(void) {
+    NSString *dir = [NSHomeDirectory()
+        stringByAppendingPathComponent:@"Library/Application Support/ClearGent"];
+    NSFileManager *fm = [NSFileManager defaultManager];
+    [fm createDirectoryAtPath:dir
+  withIntermediateDirectories:YES
+                   attributes:nil
+                        error:NULL];
+
+    // 从旧名 AgentClear 迁移一次：扫描缓存、白名单、清理记录都保留
+    static BOOL migrated = NO;
+    if (!migrated) {
+        migrated = YES;
+        NSString *legacy = [NSHomeDirectory()
+            stringByAppendingPathComponent:@"Library/Application Support/AgentClear"];
+        if ([fm fileExistsAtPath:legacy]) {
+            for (NSString *name in [fm contentsOfDirectoryAtPath:legacy error:NULL]) {
+                NSString *src = [legacy stringByAppendingPathComponent:name];
+                NSString *dst = [dir stringByAppendingPathComponent:name];
+                if (![fm fileExistsAtPath:dst]) {
+                    [fm moveItemAtPath:src toPath:dst error:NULL];
+                }
+            }
+            if ([fm contentsOfDirectoryAtPath:legacy error:NULL].count == 0) {
+                [fm removeItemAtPath:legacy error:NULL];
+            }
+        }
+    }
+    return dir;
+}
