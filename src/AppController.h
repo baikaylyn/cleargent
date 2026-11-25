@@ -72,12 +72,4 @@
 - (BOOL)isStartupReplay;
 - (void)noteTrashPaths:(NSArray *)paths;
 - (void)notifyTrashed:(NSDictionary *)payload;
-- (void)startTrashSweep;
-- (void)emptyTrash:(id)sender;
-- (BOOL)emptyTrashDirectly;
-- (void)afterEmptyTrash;
-- (void)setupTrashWidget;
-- (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size;
-- (void)widgetEmptyTrash:(id)sender;
-- (void)hideTrashWidget:(id)sender;
 @end
