@@ -14,193 +14,19 @@
 #import "ACMenuHeaderView.h"
 #import "ACSparklineView.h"
 #import "ACMenuViews.h"
+#import "AppController.h"
+#import "AppControllerInternal.h"
+#import "ACSupport.h"
 // 由 LaunchAgent 以 --background 启动：不显示主窗口、不占 Dock，只保留菜单栏入口
 static BOOL gBackgroundMode = NO;
 static NSString *const kShowWindowNotification = @"com.wilkins.cleargent.showWindow";
 
 // 本应用自己的数据目录：扫描缓存、白名单、清理记录都放这里
-static NSString *AppSupportDir(void) {
-    NSString *dir = [NSHomeDirectory()
-        stringByAppendingPathComponent:@"Library/Application Support/ClearGent"];
-    NSFileManager *fm = [NSFileManager defaultManager];
-    [fm createDirectoryAtPath:dir
-  withIntermediateDirectories:YES
-                   attributes:nil
-                        error:NULL];
-
-    // 从旧名 AgentClear 迁移一次：扫描缓存、白名单、清理记录都保留
-    static BOOL migrated = NO;
-    if (!migrated) {
-        migrated = YES;
-        NSString *legacy = [NSHomeDirectory()
-            stringByAppendingPathComponent:@"Library/Application Support/AgentClear"];
-        if ([fm fileExistsAtPath:legacy]) {
-            for (NSString *name in [fm contentsOfDirectoryAtPath:legacy error:NULL]) {
-                NSString *src = [legacy stringByAppendingPathComponent:name];
-                NSString *dst = [dir stringByAppendingPathComponent:name];
-                if (![fm fileExistsAtPath:dst]) {
-                    [fm moveItemAtPath:src toPath:dst error:NULL];
-                }
-            }
-            if ([fm contentsOfDirectoryAtPath:legacy error:NULL].count == 0) {
-                [fm removeItemAtPath:legacy error:NULL];
-            }
-        }
-    }
-    return dir;
-}
 
 // 扫描结果缓存：避免每次打开主界面都重新扫描受 TCC 保护的目录
-static NSString *ScanCachePath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"last-scan.json"];
-}
-
-static NSString *JunkCachePath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"last-junk-scan.json"];
-}
-
-static NSString *UninstallCachePath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"last-uninstall-scan.json"];
-}
-
-static NSString *UsageCachePath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"last-usage-scan.json"];
-}
-
-static NSString *WhitelistPath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"whitelist.json"];
-}
-
-static NSString *TrashLogPath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"trash-log.json"];
-}
 
 // 废纸篓体积的每日采样：{"2026-11-24": 3221225472, ...}
 // 菜单栏的趋势小折线读它；每 10 分钟最多落一次盘，只留最近 60 天。
-static NSString *TrashHistoryPath(void) {
-    return [AppSupportDir() stringByAppendingPathComponent:@"trash-history.json"];
-}
-
-static NSString *MimeForPath(NSString *path) {
-    NSString *ext = path.pathExtension.lowercaseString;
-    if ([ext isEqualToString:@"html"] || [ext isEqualToString:@"htm"]) return @"text/html";
-    if ([ext isEqualToString:@"css"]) return @"text/css";
-    if ([ext isEqualToString:@"js"]) return @"text/javascript";
-    if ([ext isEqualToString:@"svg"]) return @"image/svg+xml";
-    if ([ext isEqualToString:@"png"]) return @"image/png";
-    if ([ext isEqualToString:@"json"]) return @"application/json";
-    return @"application/octet-stream";
-}
-
-@interface AppController : NSObject <NSApplicationDelegate, WKScriptMessageHandler,
-                                     WKURLSchemeHandler, WKUIDelegate, NSMenuDelegate,
-                                     NSWindowDelegate>
-@property (nonatomic, strong) NSWindow *window;
-@property (nonatomic, strong) WKWebView *web;
-@property (nonatomic, strong) NSMutableDictionary *state;
-@property (nonatomic, strong) NSMutableDictionary *orphanState;
-@property (nonatomic, strong) NSMutableDictionary *junkState;
-@property (nonatomic, strong) NSMutableDictionary *uninstallState;
-@property (nonatomic, strong) NSMutableDictionary *usageState;
-@property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *iconCache;
-@property (nonatomic, copy) NSString *mode;          // 当前界面模式：orphan / junk / uninstall
-@property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式
-@property (nonatomic, strong) NSTask *scanTask;
-@property (nonatomic, strong) NSTimer *pollTimer;
-@property (nonatomic, strong) NSTimer *pendingTimer;
-@property (nonatomic, strong) NSTimer *menuRefreshTimer;   // 菜单栏缓存总量的定时刷新
-@property (nonatomic, copy) NSString *statePath;
-@property (nonatomic, copy) NSString *webDir;
-@property (nonatomic, copy) NSString *scanScript;
-// 应用运行期间自己盯着 ~/.Trash，不依赖 LaunchAgent
-@property (nonatomic, assign) FSEventStreamRef trashStream;
-@property (nonatomic, strong) NSMutableArray<NSString *> *liveEvents;
-@property (nonatomic, strong) NSTimer *liveDebounce;
-@property (nonatomic, copy) NSString *lastNotifiedPath;
-@property (nonatomic, assign) NSTimeInterval lastNotifiedAt;
-// 废纸篓状态跟踪
-@property (nonatomic, strong) NSMutableSet<NSString *> *trashItems;
-@property (nonatomic, strong) NSTimer *trashSweepTimer;
-@property (nonatomic, assign) NSInteger lastKnownCount;
-@property (nonatomic, assign) unsigned long long lastKnownSize;
-@property (nonatomic, assign) BOOL trashCountExact;   // 能否真正列目录（需完全磁盘访问权限）
-@property (nonatomic, assign) NSTimeInterval launchedAt;
-@property (nonatomic, strong) NSStatusItem *statusItem;   // 菜单栏：缓存总量 + 一键清理
-// 自绘下拉面板：原生 NSMenu 必然是半透明材质，只有自己画才能不透
-@property (nonatomic, strong) NSPanel *menuPanel;
-@property (nonatomic, strong) id cleanRow;                // ACMenuRowView（一键清理那行）
-@property (nonatomic, assign) BOOL menuPanelOpen;
-@property (nonatomic, strong) id panelGlobalMonitor;      // 点别的 App 时收起
-@property (nonatomic, strong) id panelLocalMonitor;       // Esc / 点自家窗口时收起
-// 废纸篓体积趋势：菜单里的自绘小折线 + 每日采样
-@property (nonatomic, strong) id trendView;               // ACSparklineView
-@property (nonatomic, strong) NSMutableDictionary *trashHistory;
-@property (nonatomic, assign) NSTimeInterval lastTrashSampleAt;
-@property (nonatomic, assign) BOOL initialScanStarted;
-// 菜单栏动态化：状态项图标 + 菜单里的状态行
-@property (nonatomic, strong) id statusGlyph;             // ACStatusGlyph
-@property (nonatomic, strong) id headerView;              // ACMenuHeaderView
-@property (nonatomic, strong) NSTimer *animTimer;         // 动画时钟
-@property (nonatomic, assign) NSTimeInterval animClock;
-@property (nonatomic, strong) NSAttributedString *lastShownTitle;  // 归零期间顶住菜单栏文字的上一份值
-// 左上角废纸篓悬浮窗
-@property (nonatomic, strong) NSPanel *trashWidget;
-@property (nonatomic, strong) NSTextField *widgetSub;
-@property (nonatomic, assign) BOOL widgetDismissed;   // 手动关掉后先不弹，废纸篓内容变化再出现
-- (void)maybeInitialScan;
-- (void)showMainWindow;
-- (void)setupStatusItem;
-- (void)setupMenuPanel;
-- (void)toggleMenuPanel:(id)sender;
-- (void)openMenuPanel;
-- (void)closeMenuPanel;
-- (void)updateStatusItem;
-- (void)loadTrashHistory;
-- (void)recordTrashSample:(unsigned long long)size;
-- (NSArray<NSNumber *> *)trashSeries:(NSInteger)days;
-- (NSString *)trendSummary:(NSArray<NSNumber *> *)series;
-- (void)updateTrendItem;
-- (void)startMenuRefreshTimer;
-- (void)silentlyRefreshJunkIfStale;
-- (void)menuQuickClean:(id)sender;
-- (void)menuRescanJunk:(id)sender;
-- (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode;
-- (void)startScan:(NSNumber *)ident mode:(NSString *)mode;
-- (void)saveScanCache;
-- (void)saveScanCacheForMode:(NSString *)mode;
-- (NSMutableDictionary *)defaultStateForMode:(NSString *)mode;
-- (NSMutableDictionary *)stateForMode:(NSString *)mode;
-- (NSMutableDictionary *)loadStateAtPath:(NSString *)path mode:(NSString *)mode;
-- (void)switchMode:(NSString *)mode;
-- (void)handleUninstall:(NSDictionary *)payload ident:(NSNumber *)ident;
-- (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident;
-- (void)quitApplicationWithBundleId:(NSString *)bundleId;
-- (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
-- (NSString *)cachePathForMode:(NSString *)mode;
-- (NSArray *)whitelist;
-- (void)writeWhitelist:(NSArray *)list;
-- (NSArray *)readTrashLog;
-- (void)writeTrashLog:(NSArray *)log;
-- (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
-- (void)handleTrashInfo:(NSNumber *)ident;
-- (void)handleEmptyTrash:(NSNumber *)ident;
-- (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
-- (void)handleHistory:(NSNumber *)ident;
-- (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
-- (BOOL)isStartupReplay;
-- (void)noteTrashPaths:(NSArray *)paths;
-- (void)notifyTrashed:(NSDictionary *)payload;
-- (void)startTrashSweep;
-- (void)refreshTrashState;
-- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
-- (void)emptyTrash:(id)sender;
-- (BOOL)emptyTrashDirectly;
-- (void)afterEmptyTrash;
-- (void)setupTrashWidget;
-- (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size;
-- (void)widgetEmptyTrash:(id)sender;
-- (void)hideTrashWidget:(id)sender;
-@end
 
 /* ---------------- 废纸篓监控 ---------------- */
 
@@ -273,13 +99,10 @@ static void HandleTrashChanged(void) {
     // 事件已落盘，后台常驻实例会自己读到；不再把主界面叫到前台
 }
 
-
 /* ---------------- 菜单栏动态图标 ---------------- */
 
 // 注意：不要继承 NSImage 只覆盖 -drawInRect:。NSStatusBarButton 画 image 时走的是
 // NSImageRep 路径，没有 rep 的自定义 NSImage 根本不会调用 -drawInRect:（表现为图标整个消失）。
-
-
 
 @implementation AppController
 
@@ -1003,7 +826,6 @@ static void NotifyLog(NSString *fmt, ...) {
              @"batchId": batchId ?: [NSNull null]};
 }
 
-
 /* ---------------- 废纸篓状态 + 菜单栏常驻指示 ---------------- */
 
 // ~/.Trash 默认不允许枚举；有「完全磁盘访问权限」时才能列目录。
@@ -1663,143 +1485,6 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
 
 /* ---------------- 界面资源：cleargent:// ---------------- */
 
-- (void)webView:(WKWebView *)webView startURLSchemeTask:(id<WKURLSchemeTask>)task {
-    NSURL *url = task.request.URL;
-    NSString *rel = url.path;
-    if (rel.length <= 1) rel = @"/index.html";
-    if ([rel containsString:@".."]) {
-        [task didFailWithError:[NSError errorWithDomain:@"cleargent" code:403 userInfo:nil]];
-        return;
-    }
-    NSString *file = [self.webDir stringByAppendingPathComponent:rel];
-    NSData *data = [NSData dataWithContentsOfFile:file];
-    if (!data) {
-        [task didFailWithError:[NSError errorWithDomain:@"cleargent" code:404 userInfo:nil]];
-        return;
-    }
-    NSURLResponse *resp = [[NSURLResponse alloc] initWithURL:url
-                                                    MIMEType:MimeForPath(file)
-                                       expectedContentLength:(NSInteger)data.length
-                                            textEncodingName:@"utf-8"];
-    [task didReceiveResponse:resp];
-    [task didReceiveData:data];
-    [task didFinish];
-}
-
-- (void)webView:(WKWebView *)webView stopURLSchemeTask:(id<WKURLSchemeTask>)task {
-    // 无需处理
-}
-
-/* ---------------- 原生对话框（JS 的 alert/confirm 兜底） ---------------- */
-
-- (void)webView:(WKWebView *)webView
-    runJavaScriptConfirmPanelWithMessage:(NSString *)message
-                        initiatedByFrame:(WKFrameInfo *)frame
-                       completionHandler:(void (^)(BOOL))completionHandler {
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = @"ClearGent";
-    alert.informativeText = message;
-    [alert addButtonWithTitle:@"确定"];
-    [alert addButtonWithTitle:@"取消"];
-    completionHandler([alert runModal] == NSAlertFirstButtonReturn);
-}
-
-- (void)webView:(WKWebView *)webView
-    runJavaScriptAlertPanelWithMessage:(NSString *)message
-                      initiatedByFrame:(WKFrameInfo *)frame
-                     completionHandler:(void (^)(void))completionHandler {
-    NSAlert *alert = [[NSAlert alloc] init];
-    alert.messageText = @"ClearGent";
-    alert.informativeText = message;
-    [alert addButtonWithTitle:@"好"];
-    [alert runModal];
-    completionHandler();
-}
-
-/* ---------------- JS ↔ 原生 ---------------- */
-
-- (void)userContentController:(WKUserContentController *)ucc
-      didReceiveScriptMessage:(WKScriptMessage *)message {
-    NSDictionary *body = [message.body isKindOfClass:[NSDictionary class]] ? message.body : @{};
-    NSNumber *ident = body[@"id"];
-    NSString *path = body[@"path"] ?: @"";
-    NSDictionary *payload = [body[@"body"] isKindOfClass:[NSDictionary class]] ? body[@"body"] : @{};
-
-    if ([path isEqualToString:@"/api/state"]) {
-        NSString *want = payload[@"mode"];
-        if ([want isKindOfClass:[NSString class]] && ![want isEqualToString:self.mode] &&
-            !(self.scanTask && self.scanTask.isRunning)) {
-            [self switchMode:want];
-        }
-        NSMutableDictionary *out = [self.state mutableCopy];
-        out[@"whitelist"] = [self whitelist];
-        [self reply:ident payload:out];
-    } else if ([path isEqualToString:@"/api/mode"]) {
-        NSString *want = payload[@"mode"];
-        if (self.scanTask && self.scanTask.isRunning) {
-            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，暂不能切换"}];
-        } else {
-            [self switchMode:want];
-            NSMutableDictionary *out = [self.state mutableCopy];
-            out[@"whitelist"] = [self whitelist];
-            [self reply:ident payload:out];
-        }
-    } else if ([path isEqualToString:@"/api/scan"]) {
-        [self startScan:ident mode:payload[@"mode"] ?: self.mode];
-    } else if ([path isEqualToString:@"/api/trash"]) {
-        [self handleTrash:payload[@"paths"] ident:ident];
-    } else if ([path isEqualToString:@"/api/uninstall"]) {
-        [self handleUninstall:payload ident:ident];
-    } else if ([path isEqualToString:@"/api/appicon"]) {
-        [self handleAppIcon:payload[@"path"] ident:ident];
-    } else if ([path isEqualToString:@"/api/reveal"]) {
-        [self handleReveal:payload[@"path"] ident:ident];
-    } else if ([path isEqualToString:@"/api/trashInfo"]) {
-        [self handleTrashInfo:ident];
-    } else if ([path isEqualToString:@"/api/emptyTrash"]) {
-        [self handleEmptyTrash:ident];
-    } else if ([path isEqualToString:@"/api/undo"]) {
-        [self handleUndo:payload[@"batchId"] ident:ident];
-    } else if ([path isEqualToString:@"/api/history"]) {
-        [self handleHistory:ident];
-    } else if ([path isEqualToString:@"/api/whitelist"]) {
-        [self handleWhitelist:payload ident:ident];
-    } else if ([path isEqualToString:@"/api/openSettings"]) {
-        NSURL *url = [NSURL URLWithString:
-            @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"];
-        if (url) [[NSWorkspace sharedWorkspace] openURL:url];
-        [self reply:ident payload:@{@"ok": @YES}];
-    } else if ([path isEqualToString:@"/api/openTrash"]) {
-        [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:
-            [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]];
-        [self reply:ident payload:@{@"ok": @YES}];
-    } else if ([path isEqualToString:@"/api/quit"]) {
-        [self reply:ident payload:@{@"ok": @YES}];
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
-                       dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
-    } else if ([path isEqualToString:@"/api/clearPending"]) {
-        [self.state removeObjectForKey:@"pending"];
-        [self reply:ident payload:@{@"ok": @YES}];
-    } else if ([path isEqualToString:@"/api/ping"]) {
-        [self reply:ident payload:@{@"ok": @YES}];
-    } else {
-        [self reply:ident payload:@{@"ok": @NO, @"error": @"未知接口"}];
-    }
-}
-
-- (void)reply:(NSNumber *)ident payload:(id)payload {
-    if (!ident) return;
-    NSData *data = [NSJSONSerialization dataWithJSONObject:payload options:0 error:NULL];
-    if (!data) data = [@"{}" dataUsingEncoding:NSUTF8StringEncoding];
-    NSString *json = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
-    NSString *js = [NSString stringWithFormat:@"window.__nativeResolve(%@, %@)", ident, json];
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self.web evaluateJavaScript:js completionHandler:nil];
-    });
-}
-
-/* ---------------- 扫描 ---------------- */
-
 - (void)startScan:(NSNumber *)ident mode:(NSString *)mode {
     if (self.scanTask && self.scanTask.isRunning) {
         [self reply:ident payload:@{@"ok": @YES, @"started": @NO}];
@@ -2433,7 +2118,6 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
 
 @end
 
-
 #pragma mark - 期 0 自检（只读、离屏、不弹窗）
 
 static NSBitmapImageRep *ACRepFromView(NSView *view, NSSize size) {
@@ -2503,7 +2187,6 @@ static ACMenuRowView *ACMakeRow(CGFloat width, NSString *title, NSString *symbol
     row.destructive = destructive;
     return row;
 }
-
 
 // 金标画板：深色底、翻转坐标，贴近真实菜单面板的观感
 @interface ACSheetCanvas : NSView
