@@ -8,3 +8,5 @@ __pycache__/
 
 # 迭代过程中的临时备份（app_qt.py.bak-xxx / main.m.bak-xxx）
 *.bak-*
+tests/out/
+build/ClearGent-test
