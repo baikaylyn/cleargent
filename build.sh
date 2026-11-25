@@ -28,7 +28,7 @@ echo "==> 编译原生外壳"
 mkdir -p "$DIR/build"
 clang -fobjc-arc -O2 -mmacosx-version-min=11.0 \
       -framework Cocoa -framework WebKit -framework CoreServices -framework QuartzCore \
-      "$DIR/src/main.m" -o "$DIR/build/ClearGent"
+      $DIR/src/*.m -o "$DIR/build/ClearGent"
 
 echo "==> 生成图标"
 mkdir -p "$DIR/build"
