@@ -61,6 +61,8 @@
 - (void)quitApplicationWithBundleId:(NSString *)bundleId;
 - (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
 - (NSArray *)whitelist;
+- (BOOL)isAllowedPath:(NSString *)path;
+- (BOOL)isWhitelistablePath:(NSString *)path;
 - (void)writeWhitelist:(NSArray *)list;
 - (NSArray *)readTrashLog;
 - (void)writeTrashLog:(NSArray *)log;
