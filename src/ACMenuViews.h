@@ -1,0 +1,29 @@
+//
+//  ACMenuViews.h
+//  ClearGent
+//
+//  自绘下拉面板的四块视图：行、分隔线、无边框面板、面板内容视图。
+//  从 src/main.m 拆出，声明未改动。
+//
+
+#import <Cocoa/Cocoa.h>
+
+@interface ACMenuRowView : NSView
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *symbol;      // SF Symbol 名
+@property (nonatomic, copy) NSString *detail;      // 右侧小字，可为 nil
+@property (nonatomic, assign) BOOL enabled;
+@property (nonatomic, assign) BOOL destructive;    // 退出这种：悬停时走橙红
+@property (nonatomic, copy) void (^onActivate)(void);
+/// 测试专用：强制进入悬停态，供离屏渲染金标
+- (void)setHoveredForTest:(BOOL)hovered;
+@end
+
+@interface ACMenuSeparatorView : NSView
+@end
+
+@interface ACMenuPanel : NSPanel
+@end
+
+@interface ACMenuPanelView : NSView
+@end
