@@ -17,3 +17,6 @@ NSString *WhitelistPath(void);
 NSString *TrashLogPath(void);
 NSString *TrashHistoryPath(void);
 NSString *MimeForPath(NSString *path);
+
+/// 「刚送进废纸篓，下次启动要不要提示撤销」的记录文件
+NSString *PendingPath(void);

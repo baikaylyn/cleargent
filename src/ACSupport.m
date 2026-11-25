@@ -76,3 +76,7 @@ NSString *AppSupportDir(void) {
     }
     return dir;
 }
+
+NSString *PendingPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"pending.json"];
+}

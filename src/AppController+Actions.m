@@ -1,0 +1,414 @@
+//
+//  AppController+Actions.m
+//  ClearGent
+//
+//  所有「动手」的入口：废纸篓若干种清理、白名单、撤销、卸载、Finder 定位。
+//  每个 handle* 都对应界面来的一类请求，回包统一走 reply:payload:。
+//
+
+#import "AppController.h"
+#import "AppControllerInternal.h"
+#import "ACSupport.h"
+
+@implementation AppController (Actions)
+
+- (void)handleTrashInfo:(NSNumber *)ident {
+    [self refreshTrashState];
+    [self reply:ident payload:@{
+        @"ok": @YES,
+        @"count": @(self.lastKnownCount),
+        @"size": @(self.lastKnownSize),
+        @"exact": @(self.trashCountExact),
+        @"needsPermission": @(!self.trashCountExact),
+    }];
+}
+
+- (void)handleEmptyTrash:(NSNumber *)ident {
+    BOOL ok = [self emptyTrashDirectly];
+    [self refreshTrashState];
+    [self reply:ident payload:@{
+        @"ok": @(ok),
+        @"needsPermission": @(!self.trashCountExact),
+        @"count": @(self.lastKnownCount),
+        @"size": @(self.lastKnownSize),
+    }];
+}
+
+- (void)handleHistory:(NSNumber *)ident {
+    NSArray *log = [self readTrashLog];
+    NSMutableArray *out = [NSMutableArray array];
+    for (NSDictionary *batch in log) {
+        if (![batch isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *items = batch[@"items"];
+        NSMutableArray *names = [NSMutableArray array];
+        for (NSDictionary *entry in items) {
+            NSString *p = entry[@"original"];
+            if ([p isKindOfClass:[NSString class]]) [names addObject:p.lastPathComponent];
+        }
+        [out addObject:@{
+            @"id": batch[@"id"] ?: @"",
+            @"at": batch[@"at"] ?: @0,
+            @"mode": batch[@"mode"] ?: @"orphan",
+            @"count": @(items.count),
+            @"names": names,
+            @"undone": @(batch[@"undoneAt"] != nil),
+        }];
+        if (out.count >= 20) break;
+    }
+    [self reply:ident payload:@{@"ok": @YES, @"batches": out}];
+}
+
+- (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident {
+    NSString *action = payload[@"action"];
+    NSString *path = payload[@"path"];
+    NSMutableArray *list = [[self whitelist] mutableCopy];
+
+    if ([action isEqualToString:@"add"]) {
+        if (![self isWhitelistablePath:path]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"路径不在允许范围内"}];
+            return;
+        }
+        NSString *real = [path stringByResolvingSymlinksInPath];
+        if (![list containsObject:real]) [list addObject:real];
+        [self writeWhitelist:list];
+
+        // 立刻从当前结果里拿掉，避免界面还留着已加白的项
+        for (NSMutableDictionary *st in @[self.orphanState, self.junkState]) {
+            NSMutableArray *kept = [NSMutableArray array];
+            for (NSDictionary *item in st[@"items"]) {
+                if (![item[@"path"] isEqualToString:real]) [kept addObject:item];
+            }
+            st[@"items"] = kept;
+            st[@"count"] = @(kept.count);
+        }
+    } else if ([action isEqualToString:@"remove"]) {
+        if ([path isKindOfClass:[NSString class]]) {
+            [list removeObject:path];
+            [list removeObject:[path stringByResolvingSymlinksInPath]];
+        }
+        [self writeWhitelist:list];
+    }
+
+    [self reply:ident payload:@{@"ok": @YES, @"whitelist": list}];
+}
+
+- (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident {
+    if (![batchId isKindOfClass:[NSString class]] || batchId.length == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"缺少批次号"}];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSMutableArray *log = [[self readTrashLog] mutableCopy];
+        NSInteger index = NSNotFound;
+        for (NSInteger i = 0; i < (NSInteger)log.count; i++) {
+            if ([log[i][@"id"] isEqualToString:batchId]) { index = i; break; }
+        }
+        if (index == NSNotFound) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reply:ident payload:@{@"ok": @NO, @"error": @"找不到这条清理记录"}];
+            });
+            return;
+        }
+
+        NSMutableDictionary *batch = [log[index] mutableCopy];
+        if (batch[@"undoneAt"]) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [self reply:ident payload:@{@"ok": @NO, @"error": @"这条记录已经撤销过"}];
+            });
+            return;
+        }
+
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSString *trashBase = [[NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]
+                               stringByResolvingSymlinksInPath];
+        NSMutableArray *results = [NSMutableArray array];
+        NSInteger restored = 0;
+
+        for (NSDictionary *entry in batch[@"items"]) {
+            NSString *original = entry[@"original"];
+            NSString *trashed = entry[@"trashed"];
+            if (![original isKindOfClass:[NSString class]] ||
+                ![trashed isKindOfClass:[NSString class]]) {
+                [results addObject:@{@"path": original ?: @"", @"ok": @NO,
+                                     @"error": @"记录缺少路径"}];
+                continue;
+            }
+            if (![self isAllowedPath:original]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"原路径不在允许范围内"}];
+                continue;
+            }
+            NSString *trashReal = [trashed stringByResolvingSymlinksInPath];
+            if (![trashReal hasPrefix:[trashBase stringByAppendingString:@"/"]]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"废纸篓路径校验失败"}];
+                continue;
+            }
+            if (![fm fileExistsAtPath:trashed]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"废纸篓中已不存在（可能已清空）"}];
+                continue;
+            }
+            if ([fm fileExistsAtPath:original]) {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": @"原路径已存在，未覆盖"}];
+                continue;
+            }
+            [fm createDirectoryAtPath:[original stringByDeletingLastPathComponent]
+          withIntermediateDirectories:YES attributes:nil error:NULL];
+            NSError *err = nil;
+            if ([fm moveItemAtPath:trashed toPath:original error:&err]) {
+                restored++;
+                [results addObject:@{@"path": original, @"ok": @YES}];
+            } else {
+                [results addObject:@{@"path": original, @"ok": @NO,
+                                     @"error": err.localizedDescription ?: @"恢复失败"}];
+            }
+        }
+
+        if (restored > 0) {
+            batch[@"undoneAt"] = @([[NSDate date] timeIntervalSince1970]);
+            batch[@"undoneCount"] = @(restored);
+            log[index] = batch;
+            [self writeTrashLog:log];
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self reply:ident payload:@{
+                @"ok": @(restored > 0),
+                @"restored": @(restored),
+                @"results": results,
+                @"error": restored > 0 ? [NSNull null] : @"没有文件被恢复",
+            }];
+        });
+    });
+}
+
+/* ---------------- 删除 ---------------- */
+
+- (BOOL)isAllowedPath:(NSString *)path {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *real = [path stringByResolvingSymlinksInPath];
+    NSString *base = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
+                      stringByResolvingSymlinksInPath];
+    if ([real hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
+
+    // 卸载：只允许应用程序包本体（/Applications 与 ~/Applications）
+    if (![real.lowercaseString hasSuffix:@".app"]) return NO;
+    NSString *systemApps = [@"/Applications" stringByAppendingString:@"/"];
+    NSString *userApps = [[[NSHomeDirectory() stringByAppendingPathComponent:@"Applications"]
+                           stringByResolvingSymlinksInPath] stringByAppendingString:@"/"];
+    if (![real hasPrefix:systemApps] && ![real hasPrefix:userApps]) return NO;
+
+    // 绝不把本应用自己移进废纸篓
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [real stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *bid = info[@"CFBundleIdentifier"];
+    if ([bid isKindOfClass:[NSString class]] &&
+        [bid isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
+        return NO;
+    }
+    return YES;
+}
+
+- (void)handleTrash:(NSArray *)paths ident:(NSNumber *)ident {
+    if (![paths isKindOfClass:[NSArray class]] || paths.count == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"没有选中项"}];
+        return;
+    }
+
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSDictionary *out = [self trashPathsSync:paths
+                                            mode:self.scanMode ?: self.mode ?: @"orphan"];
+        NSArray *results = out[@"results"];
+        NSArray *removed = out[@"removed"];
+        NSNumber *batchId = out[@"batchId"];
+
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (removed.count) {
+                NSMutableArray *kept = [NSMutableArray array];
+                for (NSDictionary *item in self.state[@"items"]) {
+                    if (![removed containsObject:item[@"path"]]) [kept addObject:item];
+                }
+                self.state[@"items"] = kept;
+                self.state[@"count"] = @(kept.count);
+                // 自己删的东西不该再弹「刚被删除」提示
+                [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
+                [self saveScanCacheForMode:self.scanMode ?: self.mode ?: @"orphan"];
+            }
+            [self reply:ident payload:@{@"ok": @YES,
+                                        @"results": results,
+                                        @"removed": @(removed.count),
+                                        @"batchId": batchId}];
+            [self updateStatusItem];
+        });
+    });
+}
+
+/* ---------------- 应用图标 ---------------- */
+
+// 按需把 .app 的图标渲染成 64px PNG（data URL）：状态文件里不塞二进制，
+// 前端取回后自己缓存，切回列表时不再请求。
+- (void)handleAppIcon:(NSString *)path ident:(NSNumber *)ident {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 ||
+        ![path.lowercaseString hasSuffix:@".app"]) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+    NSString *cached = self.iconCache[path];
+    if (cached.length) {
+        [self reply:ident payload:@{@"ok": @YES, @"dataURL": cached}];
+        return;
+    }
+
+    NSImage *icon = [[NSWorkspace sharedWorkspace] iconForFile:path];
+    if (!icon) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+
+    NSBitmapImageRep *rep = [[NSBitmapImageRep alloc]
+        initWithBitmapDataPlanes:NULL pixelsWide:64 pixelsHigh:64
+        bitsPerSample:8 samplesPerPixel:4 hasAlpha:YES isPlanar:NO
+        colorSpaceName:NSCalibratedRGBColorSpace bytesPerRow:0 bitsPerPixel:0];
+    NSGraphicsContext *ctx = rep ? [NSGraphicsContext graphicsContextWithBitmapImageRep:rep] : nil;
+    if (!ctx) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+
+    [NSGraphicsContext saveGraphicsState];
+    [NSGraphicsContext setCurrentContext:ctx];
+    [icon drawInRect:NSMakeRect(0, 0, 64, 64)
+            fromRect:NSZeroRect
+           operation:NSCompositingOperationSourceOver
+            fraction:1.0];
+    [NSGraphicsContext restoreGraphicsState];
+
+    NSData *png = [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}];
+    if (!png.length) {
+        [self reply:ident payload:@{@"ok": @NO}];
+        return;
+    }
+    NSString *dataURL = [@"data:image/png;base64,"
+        stringByAppendingString:[png base64EncodedStringWithOptions:0]];
+    self.iconCache[path] = dataURL;
+    [self reply:ident payload:@{@"ok": @YES, @"dataURL": dataURL}];
+}
+
+/* ---------------- 卸载 ---------------- */
+
+// 正常退出；超时后再强制结束，避免删掉仍在运行的 .app 后留下孤儿进程
+- (void)quitApplicationWithBundleId:(NSString *)bundleId {
+    if (![bundleId isKindOfClass:[NSString class]] || bundleId.length == 0) return;
+    NSArray *running = [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId];
+    if (!running.count) return;
+    for (NSRunningApplication *app in running) {
+        if (!app.terminated) [app terminate];
+    }
+    if ([self waitUntilAppExits:bundleId timeout:4.0]) return;
+    for (NSRunningApplication *app in
+         [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]) {
+        [app forceTerminate];
+    }
+    [self waitUntilAppExits:bundleId timeout:3.0];
+}
+
+- (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds {
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while ([deadline timeIntervalSinceNow] > 0) {
+        BOOL alive = NO;
+        for (NSRunningApplication *app in
+             [NSRunningApplication runningApplicationsWithBundleIdentifier:bundleId]) {
+            if (!app.terminated) { alive = YES; break; }
+        }
+        if (!alive) return YES;
+        usleep(120 * 1000);
+    }
+    return NO;
+}
+
+- (void)handleUninstall:(NSDictionary *)payload ident:(NSNumber *)ident {
+    NSString *appPath = payload[@"appPath"];
+    NSString *bundleId = payload[@"bundleId"];
+    NSArray *rawExtras = payload[@"paths"];
+
+    if (![appPath isKindOfClass:[NSString class]] || appPath.length == 0) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"缺少应用路径"}];
+        return;
+    }
+    if (![appPath.lowercaseString hasSuffix:@".app"]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"只能卸载 .app 应用包"}];
+        return;
+    }
+    if (![self isAllowedPath:appPath]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"这个位置的应用不允许卸载"}];
+        return;
+    }
+    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
+        [appPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSString *realBid = info[@"CFBundleIdentifier"];
+    if (![realBid isKindOfClass:[NSString class]]) realBid = @"";
+    if ([realBid.lowercaseString hasPrefix:@"com.apple."]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"系统应用不允许卸载"}];
+        return;
+    }
+    if ([bundleId isKindOfClass:[NSString class]] && bundleId.length &&
+        ![realBid isEqualToString:bundleId]) {
+        [self reply:ident payload:@{@"ok": @NO,
+                                    @"error": @"应用信息已变化，请重新扫描后再试"}];
+        return;
+    }
+
+    NSMutableArray *paths = [NSMutableArray arrayWithObject:appPath];
+    if ([rawExtras isKindOfClass:[NSArray class]]) {
+        for (id p in rawExtras) {
+            if (![p isKindOfClass:[NSString class]] || ![(NSString *)p length]) continue;
+            if ([p isEqualToString:appPath]) continue;
+            [paths addObject:p];
+        }
+    }
+
+    NSString *quitBid = realBid;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        [self quitApplicationWithBundleId:quitBid];
+        NSDictionary *out = [self trashPathsSync:paths mode:@"uninstall"];
+        NSArray *removed = out[@"removed"];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if ([removed containsObject:appPath]) {
+                NSMutableArray *kept = [NSMutableArray array];
+                for (NSDictionary *item in self.uninstallState[@"items"]) {
+                    if (![removed containsObject:item[@"path"]]) [kept addObject:item];
+                }
+                self.uninstallState[@"items"] = kept;
+                self.uninstallState[@"count"] = @(kept.count);
+                [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
+                [self saveScanCacheForMode:@"uninstall"];
+            }
+            [self reply:ident payload:@{
+                @"ok": @YES,
+                @"results": out[@"results"],
+                @"removed": @(removed.count),
+                @"batchId": out[@"batchId"],
+                @"appRemoved": @([removed containsObject:appPath]),
+            }];
+            [self updateStatusItem];
+            [self refreshTrashState];
+        });
+    });
+}
+
+- (void)handleReveal:(NSString *)path ident:(NSNumber *)ident {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0 ||
+        ![[NSFileManager defaultManager] fileExistsAtPath:path]) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"路径不存在"}];
+        return;
+    }
+    // 原生 Finder 定位，不经过 open 命令，无需额外授权
+    [[NSWorkspace sharedWorkspace] activateFileViewerSelectingURLs:@[[NSURL fileURLWithPath:path]]];
+    [self reply:ident payload:@{@"ok": @YES}];
+}
+
+
+@end
