@@ -64,12 +64,6 @@
 @property (nonatomic, assign) BOOL widgetDismissed;   // 手动关掉后先不弹，废纸篓内容变化再出现
 - (void)maybeInitialScan;
 - (void)showMainWindow;
-- (void)setupStatusItem;
-- (void)setupMenuPanel;
-- (void)toggleMenuPanel:(id)sender;
-- (void)openMenuPanel;
-- (void)closeMenuPanel;
-- (void)updateStatusItem;
 - (void)loadTrashHistory;
 - (void)recordTrashSample:(unsigned long long)size;
 - (NSArray<NSNumber *> *)trashSeries:(NSInteger)days;

@@ -61,6 +61,8 @@
 - (void)quitApplicationWithBundleId:(NSString *)bundleId;
 - (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
 - (NSArray *)whitelist;
+- (void)setCleanHeaderText:(NSString *)text;
+- (void)openTrash:(id)sender;
 - (BOOL)isAllowedPath:(NSString *)path;
 - (BOOL)isWhitelistablePath:(NSString *)path;
 - (void)writeWhitelist:(NSArray *)list;
@@ -85,4 +87,14 @@
 - (void)updateTrashWidgetCount:(NSInteger)count size:(unsigned long long)size;
 - (void)widgetEmptyTrash:(id)sender;
 - (void)hideTrashWidget:(id)sender;
+@end
+
+/// 状态项与菜单面板（实现见 AppController+StatusItem.m）
+@interface AppController (StatusItem)
+- (void)setupStatusItem;
+- (void)setupMenuPanel;
+- (void)toggleMenuPanel:(id)sender;
+- (void)openMenuPanel;
+- (void)closeMenuPanel;
+- (void)updateStatusItem;
 @end
