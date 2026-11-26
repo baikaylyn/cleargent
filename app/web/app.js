@@ -116,9 +116,11 @@ function filtered() {
   });
 }
 
-function selectableItems() {
-  return filtered().filter((it) =>
-    it.defaultSelect !== undefined ? !!it.defaultSelect : it.risk === "safe");
+// 扫描结束时按后端 defaultSelect 的保守规则自动勾选（见 pull 里那段）；
+// 但「全选」按钮选的是当前列表里所有「安全」项——保守默认只是省事，
+// 不该拦住用户主动点的那一下。需确认 / 建议保留永远不进全选。
+function selectAllTargets() {
+  return filtered().filter((it) => it.risk === "safe");
 }
 
 function isJunk() {
@@ -969,11 +971,13 @@ function renderFooter() {
     btn.disabled = true;
   }
 
-  const all = selectableItems();
+  const all = selectAllTargets();
   const allSelected = all.length > 0 && all.every((i) => state.selection.has(i.path));
+  // 四种模式语义一致：只圈「安全」项，所以文案也统一，不再叫「可清理项」
   el("select-all").textContent = allSelected
     ? "取消全选"
-    : (isJunk() ? "全选保守项" : "全选可清理项");
+    : (all.length ? `全选安全项（${all.length}）` : "全选安全项");
+  el("select-all").disabled = all.length === 0;
 }
 
 function renderHeader() {
@@ -1046,7 +1050,9 @@ function render() {
   });
   el("note-text").innerHTML = isJunk()
     ? `缓存模式只清理已安装应用的可再生成缓存、日志和崩溃报告。<br><br>
-       不会删除账号、设置、文档或存档；默认只勾选 30 天未改动、应用未运行且大于 10MB 的项目。<br><br>
+       不会删除账号、设置、文档或存档。缓存项默认勾选「应用未运行且 ≥ 10MB」，
+       日志与崩溃报告默认勾选「≥ 7 天未改动且 ≥ 100KB」——刚生成的那几份可能还要用于排查，所以不预勾。<br><br>
+       想一次清理到底，直接点左下角「全选安全项」，会把当前列表里所有「安全」项都勾上。<br><br>
        所有删除仍先进入废纸篓，可撤销。`
     : (isUninstall()
       ? `列出 /Applications 与 ~/Applications 里的应用，以及它们在 ~/Library 下的关联文件。<br><br>
@@ -1603,7 +1609,7 @@ el("undo-last").onclick = async () => {
 };
 
 el("select-all").onclick = () => {
-  const all = selectableItems();
+  const all = selectAllTargets();
   const allSelected = all.length > 0 && all.every((i) => state.selection.has(i.path));
   if (allSelected) {
     for (const it of all) state.selection.delete(it.path);
@@ -1627,6 +1633,38 @@ document.addEventListener("keydown", (e) => {
     render();
   }
 });
+
+/* ---------------- 拖动整窗 ---------------- */
+
+// 顶部那一排是自绘标题栏：只要按在空白处（不是按钮/输入框/链接），
+// 就把这次 mousedown 交回原生去拖窗。红黄绿是系统标题栏里的按钮，
+// 点击根本不会传到这里，不用特殊处理。
+const DRAG_BLOCKED = "button, input, textarea, select, a, label, [data-no-drag]";
+
+function wireWindowDrag() {
+  const header = document.querySelector("header");
+  if (!header) return;
+  const native = window.webkit && window.webkit.messageHandlers &&
+                 window.webkit.messageHandlers.os;
+
+  header.addEventListener("mousedown", (e) => {
+    if (e.button !== 0) return;
+    if (e.detail > 1) return;                 // 双击交给 click 判定，不在这里起拖
+    if (e.target.closest(DRAG_BLOCKED)) return;
+    e.preventDefault();                      // 断掉文字选中，拖动时标题不会变蓝
+    if (!native) return;                     // 浏览器里调试时保持原样
+    native.postMessage({ id: 0, path: "/api/drag", body: { clicks: e.detail || 1 } });
+  });
+
+  // 空白处双击 = 系统「双击标题栏」行为（默认缩放，可在系统设置里改成最小化）
+  header.addEventListener("dblclick", (e) => {
+    if (e.target.closest(DRAG_BLOCKED)) return;
+    if (!native) return;
+    native.postMessage({ id: 0, path: "/api/drag", body: { clicks: 2 } });
+  });
+}
+
+wireWindowDrag();
 
 /* ---------------- 启动 ---------------- */
 
