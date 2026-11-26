@@ -472,8 +472,11 @@ def run_junk_scan(state: JunkState):
         state.items = sorted(found, key=lambda x: -x["sizeBytes"])
         state.progress = 1.0
         total_size = sum(i["sizeBytes"] for i in state.items)
-        safe_size = sum(i["sizeBytes"] for i in state.items if i["defaultSelect"])
-        state.status = "扫描完成：%d 项，可一键清理 %s / 共 %s" % (
+        # 这里报「安全项」的总量，而不是只报保守默认勾选那部分：
+        # 否则刚生成的日志一项都没预勾时，会显示「可一键清理 0 B」，
+        # 但列表里明明有一堆可清的，看着像什么都没扫到。
+        safe_size = sum(i["sizeBytes"] for i in state.items if i["risk"] == "safe")
+        state.status = "扫描完成：%d 项，安全项 %s / 共 %s" % (
             len(state.items), _human(safe_size), _human(total_size))
         state.finished_at = time.time()
     except Exception as exc:  # noqa: BLE001

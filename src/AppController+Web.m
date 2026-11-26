@@ -130,6 +130,9 @@
         [self reply:ident payload:@{@"ok": @YES}];
     } else if ([path isEqualToString:@"/api/ping"]) {
         [self reply:ident payload:@{@"ok": @YES}];
+    } else if ([path isEqualToString:@"/api/drag"]) {
+        // 网页判定「按在标题栏空白处」后发来，不需要回包
+        [self handleWindowDragWithClicks:payload[@"clicks"]];
     } else {
         [self reply:ident payload:@{@"ok": @NO, @"error": @"未知接口"}];
     }
@@ -144,6 +147,78 @@
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.web evaluateJavaScript:js completionHandler:nil];
     });
+}
+
+/* ---------------- 自绘标题栏拖动 ---------------- */
+
+// 窗口是 fullSizeContentView + 隐藏标题栏：原生只有最上面那条 28pt 能拖，
+// 而界面里那排 66pt 的自绘标题栏（logo、页签、搜索框、重新扫描）全在 WebView 里。
+//
+// 不能用 performWindowDragWithEvent:。JS 的消息回到主线程时，那条 mouseDown
+// 早已派发完毕，NSApp.currentEvent 已经是别的（甚至为空），系统拖窗会直接不响应。
+// 所以自己接：记下按下时的鼠标位置与窗口原点，用本地事件监听跟住 dragged/up，
+// 每帧把窗口原点平移同样的位移。松手即解绑，不会卡住。
+static id gDragMonitor = nil;
+static NSPoint gDragStartMouse;
+static NSPoint gDragStartOrigin;
+
+- (void)endManualWindowDrag {
+    if (gDragMonitor) {
+        [NSEvent removeMonitor:gDragMonitor];
+        gDragMonitor = nil;
+    }
+}
+
+- (void)beginManualWindowDrag {
+    NSWindow *win = self.window;
+    if (!win) return;
+    [self endManualWindowDrag];
+
+    gDragStartMouse = [NSEvent mouseLocation];       // 屏幕坐标，左下原点
+    gDragStartOrigin = win.frame.origin;
+
+    __weak AppController *weakSelf = self;
+    gDragMonitor = [NSEvent addLocalMonitorForEventsMatchingMask:
+                        (NSEventMaskLeftMouseDragged | NSEventMaskLeftMouseUp)
+                        handler:^NSEvent *(NSEvent *e) {
+        AppController *strongSelf = weakSelf;
+        NSWindow *w = strongSelf.window;
+        if (!w) return e;
+
+        // 松手即停；万一 mouseUp 没送到（拖到别的应用上），按键状态也能兜住
+        NSPoint cur = [NSEvent mouseLocation];
+        BOOL released = (e.type == NSEventTypeLeftMouseUp) ||
+                        ((NSEvent.pressedMouseButtons & 1) == 0);
+        // 每帧都按光标当前位置落位（而不是累加旧位置），松手这一帧也一样，
+        // 这样拖得快、中途丢帧时终点不会差几像素。
+        [w setFrameOrigin:NSMakePoint(
+            gDragStartOrigin.x + (cur.x - gDragStartMouse.x),
+            gDragStartOrigin.y + (cur.y - gDragStartMouse.y))];
+        if (released) [strongSelf endManualWindowDrag];
+        return e;
+    }];
+}
+
+- (void)handleWindowDragWithClicks:(NSNumber *)clicks {
+    NSWindow *win = self.window;
+    if (!win || !win.isVisible) return;
+
+    NSInteger n = [clicks isKindOfClass:[NSNumber class]] ? clicks.integerValue : 1;
+    if (n >= 2) {
+        // 空白处双击 = 系统「双击标题栏」偏好（默认缩放，可改成最小化）
+        NSString *action = [[NSUserDefaults standardUserDefaults]
+                            stringForKey:@"AppleActionOnDoubleClick"];
+        if ([action isEqualToString:@"Minimize"]) {
+            [win performMiniaturize:nil];
+        } else if ([action isEqualToString:@"None"]) {
+            return;
+        } else {
+            [win zoom:nil];
+        }
+        return;
+    }
+    // 只有按着左键才起拖；快速点一下（消息到的时候已经松手）就当没拖，避免窗口跳位
+    if (NSEvent.pressedMouseButtons & 1) [self beginManualWindowDrag];
 }
 
 /* ---------------- 扫描 ---------------- */
