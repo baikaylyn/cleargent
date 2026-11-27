@@ -35,6 +35,8 @@
 	<string>11.0</string>
 	<key>LSUIElement</key>
 	<true/>
+	<key>NSAppleEventsUsageDescription</key>
+	<string>ClearGent 需要让 Finder 把受系统「应用管理」保护的 App 移入废纸篓，才能完成卸载。</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
