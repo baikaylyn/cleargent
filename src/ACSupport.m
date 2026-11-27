@@ -80,3 +80,18 @@ NSString *AppSupportDir(void) {
 NSString *PendingPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"pending.json"];
 }
+
+
+NSDictionary *ACReadAppInfo(NSString *appPath) {
+    if (!appPath.length) return nil;
+    NSArray *candidates = @[
+        [appPath stringByAppendingPathComponent:@"Contents/Info.plist"],
+        [appPath stringByAppendingPathComponent:@"Info.plist"],              // iOS 扁平包
+        [appPath stringByAppendingPathComponent:@"WrappedBundle/Info.plist"] // iOS 包裹式外层
+    ];
+    for (NSString *path in candidates) {
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:path];
+        if (info.count) return info;
+    }
+    return nil;
+}

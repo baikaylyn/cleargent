@@ -202,8 +202,7 @@
     if (![real hasPrefix:systemApps] && ![real hasPrefix:userApps]) return NO;
 
     // 绝不把本应用自己移进废纸篓
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-        [real stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSDictionary *info = ACReadAppInfo(real);
     NSString *bid = info[@"CFBundleIdentifier"];
     if ([bid isKindOfClass:[NSString class]] &&
         [bid isEqualToString:[[NSBundle mainBundle] bundleIdentifier]]) {
@@ -346,8 +345,7 @@
         [self reply:ident payload:@{@"ok": @NO, @"error": @"这个位置的应用不允许卸载"}];
         return;
     }
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-        [appPath stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSDictionary *info = ACReadAppInfo(appPath);
     NSString *realBid = info[@"CFBundleIdentifier"];
     if (![realBid isKindOfClass:[NSString class]]) realBid = @"";
     if ([realBid.lowercaseString hasPrefix:@"com.apple."]) {
