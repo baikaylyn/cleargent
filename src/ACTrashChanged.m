@@ -56,8 +56,7 @@ void HandleTrashChanged(void) {
     }
     if (!candidate) return;
 
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-        [candidate stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSDictionary *info = ACReadAppInfo(candidate);
     NSString *display = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"]
                         ?: [candidate.lastPathComponent stringByDeletingPathExtension];
     NSString *bundleId = info[@"CFBundleIdentifier"] ?: @"";

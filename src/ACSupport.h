@@ -18,5 +18,10 @@ NSString *TrashLogPath(void);
 NSString *TrashHistoryPath(void);
 NSString *MimeForPath(NSString *path);
 
+/// 读一个 .app 的 Info.plist。macOS 原生应用在 Contents/ 下；App Store 装的
+/// iPhone / iPad 应用是扁平「包裹式」包，Info.plist 在包根或 Wrapper/WrappedBundle 里。
+/// 读不到返回 nil。
+NSDictionary *ACReadAppInfo(NSString *appPath);
+
 /// 「刚送进废纸篓，下次启动要不要提示撤销」的记录文件
 NSString *PendingPath(void);

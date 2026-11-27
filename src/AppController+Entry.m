@@ -52,8 +52,7 @@
     if ([name.lowercaseString containsString:@"cleargent"]) return;
     if ([name.lowercaseString containsString:@"orphansweep"]) return;
 
-    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:
-        [path stringByAppendingPathComponent:@"Contents/Info.plist"]];
+    NSDictionary *info = ACReadAppInfo(path);
     NSString *display = info[@"CFBundleDisplayName"] ?: info[@"CFBundleName"]
                         ?: [name stringByDeletingPathExtension];
     NSString *bundleId = info[@"CFBundleIdentifier"] ?: @"";
