@@ -166,6 +166,15 @@ def _collect_apps(state):
                 continue
             info = _read_plist(os.path.join(path, "Contents", "Info.plist"))
             if not info:
+                # Mac App Store 装的 iPhone / iPad 应用是「扁平包」：没有 Contents，
+                # Info.plist 在包根；外层还套一层 Wrapper（包根只有 WrappedBundle 软链）。
+                # 两条都试一遍，否则这类应用会被当成「读不出元信息」直接跳过。
+                for cand in (os.path.join(path, "Info.plist"),
+                             os.path.join(path, "WrappedBundle", "Info.plist")):
+                    info = _read_plist(cand)
+                    if info:
+                        break
+            if not info:
                 continue
             bid = info.get("CFBundleIdentifier")
             bid = bid if isinstance(bid, str) else ""
@@ -184,9 +193,14 @@ def _collect_apps(state):
             seen_paths.add(real)
             if bid:
                 seen_bids.add(bid.lower())
+            platforms = info.get("CFBundleSupportedPlatforms")
+            ios = bool(isinstance(platforms, list) and platforms and
+                       isinstance(platforms[0], str) and
+                       platforms[0].lower() in ("iphoneos", "iphonesimulator"))
             apps.append({
                 "path": path,
                 "bid": bid,
+                "ios": ios,
                 # 部分应用把 Team ID 写进了 bundle id（5ZSL2CJU2T.com.dingtalk.mac），
                 # 关联目录里通常不带前缀，匹配时用去掉 Team ID 的版本
                 "matchBid": core._strip_container_prefix(bid).lower() if bid else "",
@@ -387,6 +401,11 @@ def run_uninstall_scan(state: UninstallState):
             else:
                 what = "「%s」的应用包，版本 %s。" % (
                     app["name"], app["version"] or "未知")
+                if app["ios"]:
+                    what = ("「%s」是 Mac 上从 App Store 安装的 iPhone / iPad 应用，"
+                            "版本 %s。它是扁平结构的「包裹式」应用包，"
+                            "数据放在沙盒与共享容器里。" % (
+                                app["name"], app["version"] or "未知"))
                 why = ("卸载会把应用本体和下面勾选的关联文件一起移入废纸篓，"
                        "可随时撤销。未勾选的数据（如支持数据、容器）会保留。")
                 if running:
