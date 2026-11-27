@@ -223,8 +223,18 @@
 // 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次都要重新点一遍。
 - (void)emptyTrash:(id)sender {
     NotifyLog(@"请求清空废纸篓");
+    DiagLog(@"请求清空废纸篓：精确=%d 已知 %ld 项", self.trashCountExact, (long)self.lastKnownCount);
 
     if ([self emptyTrashDirectly]) {
+        [self afterEmptyTrash];
+        return;
+    }
+
+    // 直删走不通（没有完全磁盘访问权限，列不出 ~/.Trash）→ 交 Finder。
+    // Finder 自己有系统授权，不需要 ClearGent 拿 FDA；而且本项目为了「卸载交给 Finder」
+    // 早就拿过 AppleEvents 授权，这条路通常不会再弹窗。
+    if ([self emptyTrashViaFinder]) {
+        DiagLog(@"Finder 兜底清空成功");
         [self afterEmptyTrash];
         return;
     }
@@ -256,21 +266,63 @@
 // 直接删除废纸篓内容；列不出目录就返回 NO，交回上层处理
 - (BOOL)emptyTrashDirectly {
     NSArray *items = [self trashContents];
-    if (!self.trashCountExact) return NO;   // 没有权限，别乱删
+    if (!self.trashCountExact) {
+        DiagLog(@"直删放弃：列不出 ~/.Trash（缺完全磁盘访问权限）");
+        return NO;   // 没有权限，别乱删
+    }
 
     NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
     NSString *prefix = [trash stringByAppendingString:@"/"];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    NSInteger removed = 0;
+    NSInteger removed = 0, failed = 0;
+    NSString *firstError = nil;
     for (NSString *p in items) {
         // 护栏：只动 ~/.Trash 的直接子项
         if (![p hasPrefix:prefix]) continue;
         if ([[p substringFromIndex:prefix.length] containsString:@"/"]) continue;
-        if ([fm removeItemAtPath:p error:NULL]) removed++;
+        NSError *err = nil;
+        if ([fm removeItemAtPath:p error:&err]) {
+            removed++;
+        } else {
+            failed++;
+            if (!firstError) {
+                firstError = [NSString stringWithFormat:@"%@ → %@ %ld (%@)",
+                              p.lastPathComponent, err.domain, (long)err.code,
+                              err.localizedDescription];
+            }
+        }
     }
     NotifyLog(@"直接清空：删除 %ld 项", (long)removed);
+    DiagLog(@"直删结果：删除 %ld / 失败 %ld / 共 %lu 项%@", (long)removed, (long)failed,
+            (unsigned long)items.count,
+            firstError ? [@"；首个错误 " stringByAppendingString:firstError] : @"");
     return removed > 0 || items.count == 0;
+}
+
+// 兜底：让 Finder 去清空。Finder 有系统给的权限，不需要 ClearGent 自己拿 FDA。
+// 代价是一次 Automation 授权（本项目卸载时已经拿过，一般不再弹）。
+- (BOOL)emptyTrashViaFinder {
+    static NSString *const kScript =
+        @"tell application \"Finder\"\n"
+         "  if (count of items in trash) > 0 then empty trash\n"
+         "  return (count of items in trash) as integer\n"
+         "end tell";
+    NSAppleScript *script = [[NSAppleScript alloc] initWithSource:kScript];
+    if (!script) {
+        DiagLog(@"Finder 兜底：脚本创建失败");
+        return NO;
+    }
+    NSDictionary *err = nil;
+    NSAppleEventDescriptor *result = [script executeAndReturnError:&err];
+    if (err) {
+        DiagLog(@"Finder 兜底失败：%@ (code=%@)",
+                err[NSAppleScriptErrorMessage], err[NSAppleScriptErrorNumber]);
+        return NO;
+    }
+    NSInteger left = result ? (NSInteger)[result int32Value] : -1;
+    DiagLog(@"Finder 兜底：剩余 %ld 项", (long)left);
+    return left == 0;
 }
 
 - (void)afterEmptyTrash {
