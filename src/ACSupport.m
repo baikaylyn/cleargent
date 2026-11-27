@@ -95,3 +95,8 @@ NSDictionary *ACReadAppInfo(NSString *appPath) {
     }
     return nil;
 }
+
+
+NSString *RetryEmptyPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"retry-empty"];
+}

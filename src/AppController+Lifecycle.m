@@ -112,6 +112,15 @@
     [self startTrashSweep];
     [self refreshTrashState];
 
+    // 上一轮在「还差一步权限」里点了重启并重试：这次带着新权限接着清空
+    if ([[NSFileManager defaultManager] fileExistsAtPath:RetryEmptyPath()]) {
+        [[NSFileManager defaultManager] removeItemAtPath:RetryEmptyPath() error:NULL];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self showMainWindow]; });
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.8 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{ [self emptyTrash:nil]; });
+    }
+
     // 后台常驻模式不扫描；正常启动时（用户主动打开）才补首次扫描
     if (!gBackgroundMode) [self maybeInitialScan];
 
