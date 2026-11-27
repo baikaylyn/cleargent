@@ -15,6 +15,9 @@ GOLDEN="tests/golden/menu-sheet.png"
 OUT="tests/out"
 FAIL=0
 mkdir -p "$OUT"
+# 上一轮留下的画板带扩展属性时，writeToFile:atomically: 覆盖会失败，
+# 表现为「✗ 金标画板写盘成功」的假红。每轮先清掉，保证可重复跑。
+rm -f "$OUT/menu-sheet.png"
 
 if [ "${1:-}" = "--build" ]; then
     ./build_test.sh || exit 2
@@ -37,7 +40,7 @@ RC=$?
 echo "$SELF" | grep -c "✓" | sed 's/^/   通过项：/'
 if [ "$RC" -ne 0 ] || echo "$SELF" | grep -q "✗"; then
     echo "$SELF" | grep "✗" | sed 's/^/   /'
-    echo "   ✗ 自检存在失败项（exit=$RC）"
+    echo "   ✗ 自检存在失败项（exit=${RC}）"
     FAIL=1
 else
     echo "   PASS"
