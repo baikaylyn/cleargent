@@ -35,7 +35,14 @@ mkdir -p "$DIR/build"
 # 首选深色玻璃家族版图标（与 HolderGent / UcGent / MonitorGent / WorkGent / TockGent 同风格）。
 # 需要 python3 + Pillow；环境不满足时回退到旧的 ObjC 生成器，保证构建不中断。
 ICON_OK=0
-if command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
+# 已定稿的图标（assets/AppIcon.icns，白底版）优先；没有才现场生成，
+# 免得每次构建都被生成器覆盖回旧版深色玻璃图标。
+if [ -f "$DIR/assets/AppIcon.icns" ]; then
+    cp "$DIR/assets/AppIcon.icns" "$DIR/build/AppIcon.icns"
+    echo "==> 使用已定稿图标 assets/AppIcon.icns"
+    ICON_OK=1
+fi
+if [ "$ICON_OK" -ne 1 ] && command -v python3 >/dev/null 2>&1 && python3 -c "import PIL" >/dev/null 2>&1; then
     if python3 "$DIR/tools/make_icon.py"; then
         ICON_OK=1
     else
