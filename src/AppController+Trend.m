@@ -170,6 +170,23 @@
 
 // 同步执行删除，返回 {results, removed, batchId}。
 // 主界面与菜单栏共用，避免两套删除逻辑各自演化。
+
+// /Applications 里由 root 拥有的 App Store 应用受 macOS「应用管理」保护：
+// 本进程直接 rename / trashItem 会拿到 EPERM（实测连 mv 都被拒）。
+// Finder 天然持有这项权限，所以兜底让它把东西丢进废纸篓；
+// 首次会弹一次「允许 ClearGent 控制 Finder」，之后不再打扰。
+- (BOOL)trashViaFinder:(NSString *)path {
+    NSString *escaped = [path stringByReplacingOccurrencesOfString:@"\\" withString:@"\\\\"];
+    escaped = [escaped stringByReplacingOccurrencesOfString:@"\"" withString:@"\\\""];
+    NSString *src = [NSString stringWithFormat:
+                     @"tell application \"Finder\" to delete (POSIX file \"%@\")", escaped];
+    NSAppleScript *script = [[NSAppleScript alloc] initWithSource:src];
+    NSDictionary *err = nil;
+    [script executeAndReturnError:&err];
+    if (err) return NO;
+    return ![[NSFileManager defaultManager] fileExistsAtPath:path];
+}
+
 - (NSDictionary *)trashPathsSync:(NSArray *)paths mode:(NSString *)mode {
     NSMutableArray *results = [NSMutableArray array];
     NSMutableArray *removed = [NSMutableArray array];
@@ -198,8 +215,16 @@
             NSMutableDictionary *entry = [@{@"original": p} mutableCopy];
             if (resulting.path.length) entry[@"trashed"] = resulting.path;
             [logItems addObject:entry];
+        } else if ([self trashViaFinder:p]) {
+            // 直接移动被「应用管理」挡住了，交给 Finder 丢进废纸篓
+            [results addObject:@{@"path": p, @"ok": @YES}];
+            [removed addObject:p];
+            [logItems addObject:@{@"original": p}];
         } else {
             NSString *msg = err.localizedDescription ?: @"移入废纸篓失败";
+            if (err.code == NSFileWriteNoPermissionError || err.code == EPERM) {
+                msg = @"没有权限移动（受 macOS「应用管理」保护）：到 系统设置 › 隐私与安全性 › 应用管理 允许 ClearGent，或允许它控制 Finder";
+            }
             [results addObject:@{@"path": p, @"ok": @NO, @"error": msg}];
         }
     }
