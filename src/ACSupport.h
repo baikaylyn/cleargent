@@ -25,3 +25,6 @@ NSDictionary *ACReadAppInfo(NSString *appPath);
 
 /// 「刚送进废纸篓，下次启动要不要提示撤销」的记录文件
 NSString *PendingPath(void);
+
+/// 用户点了「重启并重试」——重启后接着清空废纸篓
+NSString *RetryEmptyPath(void);

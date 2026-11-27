@@ -231,10 +231,12 @@
 
     NSAlert *alert = [[NSAlert alloc] init];
     alert.messageText = @"还差一步权限";
-    alert.informativeText = @"ClearGent 需要「完全磁盘访问权限」才能清空废纸篓。\n\n"
-                             "到「系统设置 › 隐私与安全性 › 完全磁盘访问权限」里勾选 ClearGent，"
-                             "然后重新打开它。";
+    alert.informativeText = @"清空废纸篓需要「完全磁盘访问权限」。\n\n"
+                             "到「系统设置 › 隐私与安全性 › 完全磁盘访问权限」勾选 ClearGent，"
+                             "然后点下面第二个按钮，让 ClearGent 带着新权限重启并接着清空。\n"
+                             "（这个权限只在启动时生效，不重启是不会放行的。）";
     [alert addButtonWithTitle:@"打开设置"];
+    [alert addButtonWithTitle:@"重启并重试"];
     [alert addButtonWithTitle:@"打开废纸篓"];
     [alert addButtonWithTitle:@"取消"];
     NSModalResponse r = [alert runModal];
@@ -242,6 +244,11 @@
         [[NSWorkspace sharedWorkspace] openURL:[NSURL URLWithString:
             @"x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles"]];
     } else if (r == NSAlertSecondButtonReturn) {
+        // 落一个标记，重启后由 LaunchAgent 拉起的新进程接着清空
+        NSData *flag = [@"1" dataUsingEncoding:NSUTF8StringEncoding];
+        [flag writeToFile:RetryEmptyPath() atomically:YES];
+        [NSApp terminate:nil];
+    } else if (r == NSAlertThirdButtonReturn) {
         [self openTrash:nil];
     }
 }
