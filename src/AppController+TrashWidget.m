@@ -297,7 +297,11 @@
     DiagLog(@"直删结果：删除 %ld / 失败 %ld / 共 %lu 项%@", (long)removed, (long)failed,
             (unsigned long)items.count,
             firstError ? [@"；首个错误 " stringByAppendingString:firstError] : @"");
-    return removed > 0 || items.count == 0;
+    // 只要还剩一项就不算完成，交 Finder 收尾。
+    // 实测：受「应用管理」保护的 App（天猫校园.app）即便有 FDA 也删不动，
+    // 报 NSCocoaErrorDomain 513，Finder 一把就能清掉。原先写 removed > 0，
+    // 会导致「删掉 8 项、剩 1 项也报成功」，用户得点第二次。
+    return failed == 0;
 }
 
 // 兜底：让 Finder 去清空。Finder 有系统给的权限，不需要 ClearGent 自己拿 FDA。
