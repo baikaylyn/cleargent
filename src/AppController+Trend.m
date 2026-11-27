@@ -242,8 +242,15 @@
 - (NSArray<NSString *> *)trashContents {
     NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
     NSError *error = nil;
+    // 只在「首次」和「状态翻转」时写诊断，避免 20 秒一轮把日志刷爆
+    static int lastState = -1;   // -1 未知 / 1 可枚举 / 0 不可枚举
     NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:trash error:&error];
     if (names) {
+        if (lastState != 1) {
+            DiagLog(@"枚举 ~/.Trash 成功：%lu 项 → 完全磁盘访问权限可用",
+                    (unsigned long)names.count);
+            lastState = 1;
+        }
         self.trashCountExact = YES;
         NSMutableArray *out = [NSMutableArray array];
         for (NSString *n in names) {
@@ -258,6 +265,12 @@
     // 注意：不走 AppleScript 问 Finder —— 那会触发「想访问其他 App 的数据」授权弹窗，
     // 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次启动都弹一次。
     // 这份清单只覆盖「本应用见过的」，不是真实总数。
+    if (lastState != 0) {
+        DiagLog(@"枚举 ~/.Trash 失败：%@ %ld（%@）",
+                error.domain ?: @"?", (long)error.code,
+                error.localizedDescription ?: @"无描述");
+        lastState = 0;
+    }
     self.trashCountExact = NO;
     NSMutableArray *out = [NSMutableArray array];
     for (NSString *p in [self.trashItems copy]) {

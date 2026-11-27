@@ -101,6 +101,7 @@
 - (void)startTrashSweep;
 - (void)emptyTrash:(id)sender;
 - (BOOL)emptyTrashDirectly;
+- (BOOL)emptyTrashViaFinder;
 - (void)afterEmptyTrash;
 - (void)setupTrashWidget;
 - (void)widgetEmptyTrash:(id)sender;

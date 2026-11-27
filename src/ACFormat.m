@@ -4,6 +4,7 @@
 //
 
 #import <Cocoa/Cocoa.h>
+#import <unistd.h>
 #import "ACFormat.h"
 #import "ACSupport.h"
 
@@ -25,6 +26,49 @@ void NotifyLog(NSString *fmt, ...) {
         [fh closeFile];
     } else {
         [entry writeToFile:file atomically:YES encoding:NSUTF8StringEncoding error:NULL];
+    }
+}
+
+void DiagLog(NSString *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    NSString *line = [[NSString alloc] initWithFormat:fmt arguments:ap];
+    va_end(ap);
+
+    NSDateFormatter *df = [[NSDateFormatter alloc] init];
+    df.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    df.dateFormat = @"yyyy-MM-dd HH:mm:ss";
+    NSString *entry = [NSString stringWithFormat:@"[%@ pid=%d] %@\n",
+                       [df stringFromDate:[NSDate date]], getpid(), line];
+
+    NSString *file = [AppSupportDir() stringByAppendingPathComponent:@"diag.log"];
+    NSData *data = [entry dataUsingEncoding:NSUTF8StringEncoding];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    // 超过 512 KB 就砍掉前一半，避免长跑把盘写满
+    NSDictionary *attrs = [fm attributesOfItemAtPath:file error:NULL];
+    if ([attrs fileSize] > 512 * 1024) {
+        NSData *old = [NSData dataWithContentsOfFile:file];
+        if (old.length > 256 * 1024) {
+            NSData *tail = [old subdataWithRange:
+                            NSMakeRange(old.length - 256 * 1024, 256 * 1024)];
+            [tail writeToFile:file atomically:YES];
+        }
+    }
+
+    if (![fm fileExistsAtPath:file]) {
+        [data writeToFile:file atomically:YES];
+        return;
+    }
+    NSFileHandle *fh = [NSFileHandle fileHandleForWritingAtPath:file];
+    if (!fh) return;
+    @try {
+        [fh seekToEndOfFile];
+        [fh writeData:data];
+    } @catch (NSException *e) {
+        // 写日志失败绝不能影响主流程
+    } @finally {
+        [fh closeFile];
     }
 }
 

@@ -25,6 +25,7 @@
 
 - (void)handleEmptyTrash:(NSNumber *)ident {
     BOOL ok = [self emptyTrashDirectly];
+    if (!ok) ok = [self emptyTrashViaFinder];   // 没有 FDA 时交 Finder
     [self refreshTrashState];
     [self reply:ident payload:@{
         @"ok": @(ok),
