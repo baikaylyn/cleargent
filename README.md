@@ -88,8 +88,7 @@ cd cleargent
 ├── src/              Objective-C 外壳
 ├── app/              扫描引擎（Python）与界面（HTML/CSS/JS）
 ├── tools/            图标生成
-├── build.sh / make-dmg.sh
-└── 构建与打包.md
+└── build.sh / make-dmg.sh
 ```
 
 ## 许可
