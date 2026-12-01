@@ -1,4 +1,9 @@
-# Changelog
+# 更新日志
+
+## 未发布
+
+- 以 MIT 许可开源；README 换用 MIT 徽章，截图目录统一为 `screenshots/`
+- 签名身份改为可用 `CLEARSIGN_ID` 配置，未配置时自动回退 ad-hoc
 
 ## 1.4 — 2026-11-27
 

@@ -9,7 +9,7 @@
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
   <img alt="version" src="https://img.shields.io/badge/version-1.4-blue">
-  <img alt="status" src="https://img.shields.io/badge/status-active-brightgreen">
+  <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
 ---
@@ -42,7 +42,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。
 
-![ClearGent 主界面](.screenshots/cleargent-main.png)
+![ClearGent 主界面](screenshots/cleargent-main.png)
 
 > 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.4（build 7）。
 
@@ -88,7 +88,7 @@ DMG 打包见 [`构建与打包.md`](构建与打包.md)。
 
 ## 许可
 
-本项目为闭源专有软件，源码仅存于私有仓库。DMG 与安装包只通过私有归档发布，公开仓仅作产品展示。商用、再分发或衍生请先联系作者。
+[MIT](LICENSE)。可以自由使用、修改、分发，包括商用；保留版权声明即可。
 
 ## 反馈
 
