@@ -15,12 +15,18 @@
 #import "ACFormat.h"
 #import "ACFeedbackButton.h"
 
+// 整卡缩放：原设计 378×80，用户先要求「缩小 20%」、再要求「再缩小 10%」，
+// 合计 0.8 × 0.9 = 0.72（272×58）。尺寸、圆角一律过这个宏，比例不会走样；
+// 屏幕边距仍按原值，免得贴边太紧。
+static const CGFloat kTrashWidgetScale = 0.72;
+#define TW(v) ((CGFloat)((v) * kTrashWidgetScale))
+
 @implementation AppController (TrashWidget)
 
 - (void)setupTrashWidget {
     if (self.trashWidget) return;
 
-    CGFloat w = 378, h = 80;
+    CGFloat w = TW(378), h = TW(80);
     NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, w, h)
                                                styleMask:(NSWindowStyleMaskBorderless |
                                                           NSWindowStyleMaskNonactivatingPanel)
@@ -39,10 +45,11 @@
     // 深色半透明磨砂卡片：透出后面的桌面
     NSView *bg = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, w, h)];
     bg.wantsLayer = YES;
-    bg.layer.cornerRadius = 20;
+    bg.layer.cornerRadius = TW(20);
     bg.layer.masksToBounds = YES;
     // 磨砂层外扩 2pt，它自带的一圈亮边被容器裁掉，卡片就不会有描边
-    NSVisualEffectView *fx = [[NSVisualEffectView alloc] initWithFrame:NSMakeRect(-2, -2, w + 4, h + 4)];
+    NSVisualEffectView *fx = [[NSVisualEffectView alloc] initWithFrame:
+        NSMakeRect(-TW(2), -TW(2), w + TW(4), h + TW(4))];
     fx.material = NSVisualEffectMaterialHUDWindow;
     fx.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     fx.state = NSVisualEffectStateActive;
@@ -51,7 +58,8 @@
     [panel setContentView:bg];
 
     // 卡片顶边一道内高光，把"玻璃片"的厚度做出来
-    NSView *cardHi = [[NSView alloc] initWithFrame:NSMakeRect(1, h - 1, w - 2, 1)];
+    NSView *cardHi = [[NSView alloc] initWithFrame:
+        NSMakeRect(TW(1), h - TW(1), w - TW(2), TW(1))];
     cardHi.wantsLayer = YES;
     cardHi.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.16].CGColor;
     [bg addSubview:cardHi];
@@ -65,19 +73,19 @@
                                            blue:0xF6 / 255.0 alpha:1.0];
 
     // 左侧图标块：玻璃渐变 + 外发光，不再是一块死灰
-    NSView *tile = [[NSView alloc] initWithFrame:NSMakeRect(16, 19, 42, 42)];
+    NSView *tile = [[NSView alloc] initWithFrame:NSMakeRect(TW(16), TW(19), TW(42), TW(42))];
     tile.wantsLayer = YES;
-    tile.layer.cornerRadius = 11;
+    tile.layer.cornerRadius = TW(11);
     tile.layer.masksToBounds = NO;
     tile.layer.shadowColor = blue.CGColor;
     tile.layer.shadowOpacity = 0.55;
-    tile.layer.shadowRadius = 12;
-    tile.layer.shadowOffset = CGSizeMake(0, 2);
+    tile.layer.shadowRadius = TW(12);
+    tile.layer.shadowOffset = CGSizeMake(0, TW(2));
     [bg addSubview:tile];
 
     NSView *tileFill = [[NSView alloc] initWithFrame:tile.bounds];
     tileFill.wantsLayer = YES;
-    tileFill.layer.cornerRadius = 11;
+    tileFill.layer.cornerRadius = TW(11);
     tileFill.layer.masksToBounds = YES;
     CAGradientLayer *tileGrad = [CAGradientLayer layer];
     tileGrad.frame = tileFill.bounds;
@@ -88,53 +96,54 @@
         (id)[violet colorWithAlphaComponent:0.30].CGColor,
     ];
     [tileFill.layer addSublayer:tileGrad];
-    NSView *tileHi = [[NSView alloc] initWithFrame:NSMakeRect(0, 41, 42, 1)];
+    NSView *tileHi = [[NSView alloc] initWithFrame:NSMakeRect(0, TW(41), TW(42), TW(1))];
     tileHi.wantsLayer = YES;
     tileHi.layer.backgroundColor = [NSColor colorWithWhite:1.0 alpha:0.24].CGColor;
     [tileFill addSubview:tileHi];
     [tile addSubview:tileFill];
 
-    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(9, 9, 24, 24)];
+    NSImageView *icon = [[NSImageView alloc] initWithFrame:NSMakeRect(TW(9), TW(9), TW(24), TW(24))];
     icon.image = [NSImage imageWithSystemSymbolName:@"trash.fill"
                            accessibilityDescription:@"废纸篓"];
     icon.contentTintColor = [NSColor colorWithWhite:0.95 alpha:1.0];
-    icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:20
+    icon.symbolConfiguration = [NSImageSymbolConfiguration configurationWithPointSize:TW(20)
                                                                              weight:NSFontWeightSemibold];
     [tile addSubview:icon];
 
     NSTextField *title = [NSTextField labelWithString:@"废纸篓"];
-    title.frame = NSMakeRect(72, 43, 190, 15);
-    title.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    title.frame = NSMakeRect(TW(72), TW(43), TW(190), TW(15));
+    title.font = [NSFont systemFontOfSize:8.5 weight:NSFontWeightMedium];
     title.textColor = [NSColor colorWithWhite:1.0 alpha:0.58];
     [bg addSubview:title];
 
     NSTextField *sub = [NSTextField labelWithString:@"读取中…"];
-    sub.frame = NSMakeRect(72, 21, 190, 21);
-    sub.font = [NSFont systemFontOfSize:16.5 weight:NSFontWeightSemibold];
+    sub.frame = NSMakeRect(TW(72), TW(21), TW(190), TW(21));
+    sub.font = [NSFont systemFontOfSize:11.5 weight:NSFontWeightSemibold];
     sub.textColor = [NSColor colorWithWhite:1.0 alpha:0.97];
     sub.lineBreakMode = NSLineBreakByTruncatingTail;
     [bg addSubview:sub];
     self.widgetSub = sub;
 
     // 蓝→紫渐变胶囊「清空」按钮，带一层外发光
-    ACFeedbackButton *empty = [[ACFeedbackButton alloc] initWithFrame:NSMakeRect(w - 78, 25, 62, 30)];
+    ACFeedbackButton *empty = [[ACFeedbackButton alloc] initWithFrame:
+        NSMakeRect(w - TW(78), TW(25), TW(62), TW(30))];
     empty.bordered = NO;
     empty.wantsLayer = YES;
-    empty.layer.cornerRadius = 15;
+    empty.layer.cornerRadius = TW(15);
     empty.layer.masksToBounds = NO;
     empty.layer.shadowColor = blue.CGColor;
     empty.layer.shadowOpacity = 0.8;
-    empty.layer.shadowRadius = 12;
-    empty.layer.shadowOffset = CGSizeMake(0, 3);
+    empty.layer.shadowRadius = TW(12);
+    empty.layer.shadowOffset = CGSizeMake(0, TW(3));
     CAGradientLayer *btnGrad = [CAGradientLayer layer];
     btnGrad.frame = empty.bounds;
-    btnGrad.cornerRadius = 15;
+    btnGrad.cornerRadius = TW(15);
     btnGrad.startPoint = CGPointMake(0, 0);
     btnGrad.endPoint = CGPointMake(1, 1);
     btnGrad.colors = @[(id)blue.CGColor, (id)violet.CGColor];
     [empty.layer insertSublayer:btnGrad atIndex:0];
     empty.attributedTitle = [[NSAttributedString alloc] initWithString:@"清空" attributes:@{
-        NSFontAttributeName: [NSFont systemFontOfSize:13.5 weight:NSFontWeightSemibold],
+        NSFontAttributeName: [NSFont systemFontOfSize:10 weight:NSFontWeightSemibold],
         NSForegroundColorAttributeName: [NSColor whiteColor],
     }];
     empty.target = self;
@@ -142,7 +151,8 @@
     [bg addSubview:empty];
 
     // 右上角关闭：灰色实心圆 + 镂空 ✕
-    ACFeedbackButton *close = [[ACFeedbackButton alloc] initWithFrame:NSMakeRect(w - 26, h - 26, 18, 18)];
+    ACFeedbackButton *close = [[ACFeedbackButton alloc] initWithFrame:
+        NSMakeRect(w - TW(26), h - TW(26), TW(18), TW(18))];
     close.bordered = NO;
     close.image = [NSImage imageWithSystemSymbolName:@"xmark.circle.fill"
                             accessibilityDescription:@"关闭"];
