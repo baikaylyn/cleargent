@@ -85,15 +85,17 @@ find "$APP" -name "*.pyc" -delete 2>/dev/null || true
 
 # 固定身份签名：ad-hoc 签名每次构建 cdhash 都会变，会让 TCC（完全磁盘访问等）
 # 已授权项失效。用本地证书签名后，指定要求只依赖 bundle id + 证书，重建不再掉权限。
-SIGN_ID="AgentClear Local Signing"
-echo "==> 本地签名"
+# 下面这个证书名是作者本机的自签证书；你的机器上没有它时会自动回退 ad-hoc。
+# 想用固定身份：export CLEARSIGN_ID="你自己的证书名"
+SIGN_ID="${CLEARSIGN_ID:-AgentClear Local Signing}"
+echo "==> 签名"
 if security find-identity -v -p codesigning 2>/dev/null | grep -q "$SIGN_ID"; then
     codesign --force --sign "$SIGN_ID" --identifier com.wilkins.agentclear "$APP" \
         || { echo "   固定签名失败，回退 ad-hoc"; codesign --force --sign - "$APP"; }
     echo "   已用 $SIGN_ID 签名"
 else
     codesign --force --sign - "$APP" 2>/dev/null || echo "   (签名跳过)"
-    echo "   未找到 $SIGN_ID，使用 ad-hoc（TCC 授权会在重建后失效）"
+    echo "   未找到「$SIGN_ID」，使用 ad-hoc（每次重建后 TCC 授权需重新授予）"
 fi
 
 echo "==> 安装到 /Applications"

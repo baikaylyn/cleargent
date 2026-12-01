@@ -10,3 +10,6 @@ __pycache__/
 *.bak-*
 tests/out/
 build/ClearGent-test
+
+# 内部 AI 交接文档，不随仓库分发
+AGENTS.md
