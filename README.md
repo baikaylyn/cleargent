@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.4-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.4.1-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
@@ -45,11 +45,11 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 
-> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.4（build 7）。
+> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.4.1（build 8）。
 
 ## 下载
 
-到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.4.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.4.1.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 ## 系统要求
 
