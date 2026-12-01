@@ -46,6 +46,10 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 > 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.4（build 7）。
 
+## 下载
+
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.4.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+
 ## 系统要求
 
 - macOS 11.0 或更高版本
@@ -61,7 +65,7 @@ cd cleargent
 
 `build.sh` 会编译 Objective-C 外壳、用 CoreGraphics 生成 16–1024 全尺寸图标、组装 `.app`，并安装到 `/Applications`、注册后台常驻服务。
 
-DMG 打包见 [`构建与打包.md`](构建与打包.md)。
+打包 DMG 用 `./make-dmg.sh`，产物落在 `build/`。
 
 ## 安全与隐私
 
