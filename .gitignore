@@ -11,5 +11,7 @@ __pycache__/
 tests/out/
 build/ClearGent-test
 
-# 内部 AI 交接文档，不随仓库分发
+# 内部 AI 交接文档 / 进度与打包交接稿，不随仓库分发
 AGENTS.md
+项目进度.md
+构建与打包.md
