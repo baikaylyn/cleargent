@@ -12,6 +12,10 @@
 @implementation AppController (Scan)
 
 - (void)startScan:(NSNumber *)ident mode:(NSString *)mode {
+    [self startScan:ident mode:mode quick:NO];
+}
+
+- (void)startScan:(NSNumber *)ident mode:(NSString *)mode quick:(BOOL)quick {
     if (self.scanTask && self.scanTask.isRunning) {
         [self reply:ident payload:@{@"ok": @YES, @"started": @NO}];
         return;
@@ -41,14 +45,17 @@
     NSTask *task = [[NSTask alloc] init];
     task.launchPath = @"/usr/bin/python3";
     task.arguments = @[self.scanScript, self.statePath, @"--mode", mode];
-    task.environment = @{
+    NSMutableDictionary *env = [@{
         @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin",
         @"HOME": NSHomeDirectory(),
         @"LANG": @"en_US.UTF-8",
         @"PYTHONDONTWRITEBYTECODE": @"1",
         @"AGENTCLEAR_RUNNING_BUNDLE_IDS": [runningIDs componentsJoinedByString:@","],
         @"AGENTCLEAR_RUNNING_NAMES": [runningNames componentsJoinedByString:@","],
-    };
+    } mutableCopy];
+    // 大文件「只看常用目录」：只遍历下载/影片/文稿/桌面/图片，快十几倍
+    if (quick && [mode isEqualToString:@"large"]) env[@"AGENTCLEAR_LARGE_QUICK"] = @"1";
+    task.environment = env;
     task.standardOutput = [NSFileHandle fileHandleWithNullDevice];
     task.standardError = [NSFileHandle fileHandleWithNullDevice];
 
@@ -63,7 +70,9 @@
     self.state[@"running"] = @YES;
     self.state[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
         : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…"
-        : ([mode isEqualToString:@"large"] ? @"正在统计主目录体积…" : @"正在扫描…"));
+        : ([mode isEqualToString:@"large"]
+           ? (quick ? @"正在统计常用目录体积…" : @"正在统计主目录体积…")
+           : @"正在扫描…"));
     self.state[@"progress"] = @0;
     self.state[@"items"] = @[];
     self.state[@"count"] = @0;

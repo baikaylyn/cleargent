@@ -131,6 +131,12 @@ function isLarge() {
   return state.mode === "large";
 }
 
+// 大文件扫描范围：全部主目录 / 只用常用目录（下载、影片、文稿、桌面、图片）
+const LARGE_QUICK_KEY = "cleargent.largeQuick";
+function largeQuick() {
+  return localStorage.getItem(LARGE_QUICK_KEY) === "1";
+}
+
 function isUninstall() {
   return state.mode === "uninstall";
 }
@@ -1132,6 +1138,14 @@ function applyServiceFocus() {
 // 列表 / 分布两种视图共用同一份筛选结果，切换只改可见性
 function applyView() {
   const isMap = state.view === "map";
+  const scope = el("scope");
+  if (scope) {
+    scope.hidden = !isLarge();
+    scope.textContent = largeQuick() ? "范围：常用目录" : "范围：全部";
+    scope.title = largeQuick()
+      ? "只扫下载、影片、文稿、桌面、图片；点一下改扫全部主目录"
+      : "扫整个主目录，约 20–30 秒；点一下只扫常用目录";
+  }
   document.querySelectorAll("#view-tabs button").forEach((b) => {
     b.classList.toggle("on", b.dataset.view === state.view);
   });
@@ -1568,7 +1582,7 @@ async function scan() {
   await fetch("/api/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ mode: state.mode }),
+    body: JSON.stringify({ mode: state.mode, quick: isLarge() && largeQuick() }),
   });
   await pull();
 }
@@ -1588,6 +1602,12 @@ el("search").addEventListener("input", (e) => {
 });
 
 el("rescan").onclick = scan;
+
+el("scope").onclick = () => {
+  localStorage.setItem(LARGE_QUICK_KEY, largeQuick() ? "0" : "1");
+  render();
+  scan();
+};
 
 document.querySelectorAll("#mode-tabs button").forEach((b) => {
   b.onclick = () => switchMode(b.dataset.mode);

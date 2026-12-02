@@ -27,6 +27,7 @@
 /// 扫描编排（实现见 AppController+Scan.m）
 @interface AppController (Scan)
 - (void)startScan:(NSNumber *)ident mode:(NSString *)mode;
+- (void)startScan:(NSNumber *)ident mode:(NSString *)mode quick:(BOOL)quick;
 - (void)saveScanCache;
 - (void)saveScanCacheForMode:(NSString *)mode;
 - (NSMutableDictionary *)defaultStateForMode:(NSString *)mode;

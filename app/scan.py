@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import json
+import functools
 import os
 import sys
 import threading
@@ -101,7 +102,8 @@ def main():
         target = usage.run_usage_scan
     elif mode == "large":
         state = large.LargeState()
-        target = large.run_large_scan
+        quick = ("--quick" in sys.argv) or os.environ.get("AGENTCLEAR_LARGE_QUICK") == "1"
+        target = functools.partial(large.run_large_scan, quick=quick)
     else:
         state = core.ScanState()
         target = core.run_scan

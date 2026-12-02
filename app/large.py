@@ -50,6 +50,9 @@ KIND_BY_EXT = {
     "doc": ("pdf pptx key pages", "文档"),
 }
 
+# 常用目录：只扫用户真正会放东西的几处，速度大约是全盘的 1/6
+QUICK_ROOTS = ("Downloads", "Movies", "Documents", "Desktop", "Pictures")
+
 TOP_LABELS = {
     "Desktop": "桌面", "Documents": "文稿", "Downloads": "下载",
     "Movies": "影片", "Music": "音乐", "Pictures": "图片",
@@ -208,22 +211,29 @@ def _walk(state, path: str, found, started: float, top: str):
                 _add(state, found, entry.path, size, False)
 
 
-def run_large_scan(state: LargeState):
+def run_large_scan(state: LargeState, quick: bool = False):
     state.running = True
     state.items = []
     state.progress = 0.0
     state.error = None
-    state.status = "正在统计主目录体积…"
+    state.status = ("正在统计常用目录体积…" if quick else "正在统计主目录体积…")
     started = time.time()
 
     try:
         found = []
-        _walk(state, HOME, found, started, "")
+        if quick:
+            for name in QUICK_ROOTS:
+                root = os.path.join(HOME, name)
+                if os.path.isdir(root):
+                    _walk(state, root, found, started, name)
+        else:
+            _walk(state, HOME, found, started, "")
         found.sort(key=lambda x: -x["sizeBytes"])
         state.items = found[:MAX_ITEMS]
         state.progress = 1.0
         total = sum(i["sizeBytes"] for i in state.items)
-        state.status = "扫描完成：%d 个 ≥ %s 的文件，合计 %s" % (
+        state.status = "%s：%d 个 ≥ %s 的文件，合计 %s" % (
+            "常用目录扫描完成" if quick else "扫描完成",
             len(state.items), _human(MIN_SIZE), _human(total))
         if time.time() - started > MAX_SECONDS:
             state.status += "（到 %d 秒就先收了，可能没列全）" % MAX_SECONDS

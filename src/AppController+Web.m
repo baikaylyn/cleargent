@@ -96,7 +96,8 @@
             [self reply:ident payload:out];
         }
     } else if ([path isEqualToString:@"/api/scan"]) {
-        [self startScan:ident mode:payload[@"mode"] ?: self.mode];
+        BOOL quick = [payload[@"quick"] boolValue];
+        [self startScan:ident mode:payload[@"mode"] ?: self.mode quick:quick];
     } else if ([path isEqualToString:@"/api/trash"]) {
         [self handleTrash:payload[@"paths"] ident:ident];
     } else if ([path isEqualToString:@"/api/uninstall"]) {
