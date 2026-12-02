@@ -42,6 +42,10 @@ NSString *JunkCachePath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"last-junk-scan.json"];
 }
 
+NSString *LargeCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-large-scan.json"];
+}
+
 NSString *ScanCachePath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"last-scan.json"];
 }

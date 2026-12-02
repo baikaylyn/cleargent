@@ -49,7 +49,7 @@
 
     const CGFloat W = 288, pad = 12, inner = W - pad * 2;
     const CGFloat headerH = 26, rowH = 32, sepH = 17, sparkH = 66, topPad = 12, botPad = 10;
-    const CGFloat H = topPad + headerH + sepH + rowH * 3 + sepH + sparkH + sepH
+    const CGFloat H = topPad + headerH + sepH + rowH * 4 + sepH + sparkH + sepH
                     + rowH * 2 + botPad;
 
     NSPanel *panel = [[ACMenuPanel alloc] initWithContentRect:NSMakeRect(0, 0, W, H)
@@ -106,6 +106,17 @@
         [weakSelf menuRescanJunk:nil];
     };
     [root addSubview:rescan];
+    y += rowH;
+
+    ACMenuRowView *update = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
+    update.title = @"检查更新…";
+    update.symbol = @"arrow.down.circle";
+    update.enabled = YES;
+    update.onActivate = ^{
+        [weakSelf closeMenuPanel];
+        [weakSelf checkForUpdates:nil];
+    };
+    [root addSubview:update];
     y += rowH;
 
     ACMenuRowView *open = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];

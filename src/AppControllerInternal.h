@@ -60,6 +60,8 @@
 - (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
 - (void)setCleanHeaderText:(NSString *)text;
 - (void)openTrash:(id)sender;
+- (void)checkForUpdates:(id)sender;
+- (void)focusUninstallForAppAtPath:(NSString *)path;
 - (BOOL)isAllowedPath:(NSString *)path;
 - (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
 - (void)handleTrashInfo:(NSNumber *)ident;

@@ -1126,6 +1126,7 @@ footer::before {
 .mode-tabs button[data-mode="junk"]      { --tab: #f5a524; }
 .mode-tabs button[data-mode="uninstall"] { --tab: #ff6b70; }
 .mode-tabs button[data-mode="usage"]     { --tab: #a78bfa; }
+.mode-tabs button[data-mode="large"]     { --tab: #2fd6a3; }
 
 .mode-tabs button:not(.on):hover { color: var(--tab); background: color-mix(in srgb, var(--tab) 10%, transparent); }
 

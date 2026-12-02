@@ -195,6 +195,26 @@
                       stringByResolvingSymlinksInPath];
     if ([real hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
 
+    // 大文件：$HOME 下的普通文件（隐藏目录一律不碰：.ssh / .gnupg / .git 都在里面）。
+    // 只放行「文件」，不放行目录 —— 大文件列表里不会有目录，避免有人构造请求整目录删。
+    NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
+    NSString *homePrefix = [home stringByAppendingString:@"/"];
+    if ([real hasPrefix:homePrefix]) {
+        NSString *rel = [real substringFromIndex:homePrefix.length];
+        NSString *first = [rel componentsSeparatedByString:@"/"].firstObject;
+        BOOL hidden = [first hasPrefix:@"."];
+        BOOL isDir = NO;
+        NSFileManager *fm = [NSFileManager defaultManager];
+        BOOL exists = [fm fileExistsAtPath:real isDirectory:&isDir];
+        // 撤销时原路径已经不存在，这时看父目录是否还在，且只放行「文件」语义的路径
+        BOOL parentDir = NO;
+        [fm fileExistsAtPath:[real stringByDeletingLastPathComponent] isDirectory:&parentDir];
+        if (!hidden && ![real.lowercaseString hasSuffix:@".app"] &&
+            (exists ? !isDir : parentDir)) {
+            return YES;
+        }
+    }
+
     // 卸载：只允许应用程序包本体（/Applications 与 ~/Applications）
     if (![real.lowercaseString hasSuffix:@".app"]) return NO;
     NSString *systemApps = [@"/Applications" stringByAppendingString:@"/"];

@@ -40,6 +40,14 @@
     }
     if (!target.length) return;
 
+    // cleargent://uninstall?path=… 直接进卸载模式并预选中该应用
+    //（Finder 服务、快捷指令、脚本都走这条，服务回调本身只负责拿路径）
+    if ([comps.host isEqualToString:@"uninstall"]) {
+        [self focusUninstallForAppAtPath:target];
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+
     [self setPendingForPath:target];
     [NSApp activateIgnoringOtherApps:YES];
 }

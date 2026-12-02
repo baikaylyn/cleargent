@@ -18,6 +18,10 @@
 @implementation AppController (Lifecycle)
 
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    // Finder 右键服务的接客端口：NSServices 里写的是 NSPortName=ClearGent，
+    // 应用必须自己把 provider 注册到这个名字上，pbs 才连得上。
+    NSRegisterServicesProvider(self, @"ClearGent");
+
     // 单实例：后台常驻进程是唯一权威。正常启动时把「显示主窗口」请求转给它，自己退出。
     NSString *bid = [[NSBundle mainBundle] bundleIdentifier];
     for (NSRunningApplication *other in
@@ -47,6 +51,7 @@
     self.junkState = [self loadStateAtPath:JunkCachePath() mode:@"junk"];
     self.uninstallState = [self loadStateAtPath:UninstallCachePath() mode:@"uninstall"];
     self.usageState = [self loadStateAtPath:UsageCachePath() mode:@"usage"];
+    self.largeState = [self loadStateAtPath:LargeCachePath() mode:@"large"];
     self.iconCache = [NSMutableDictionary dictionary];
     self.mode = @"orphan";
     self.state = self.orphanState;

@@ -16,6 +16,7 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
 import junk  # noqa: E402
+import large  # noqa: E402
 import uninstall  # noqa: E402
 import usage  # noqa: E402
 
@@ -78,7 +79,7 @@ def write_state(path, payload):
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: scan.py <state-file> [--mode orphan|junk|uninstall|usage]",
+        print("usage: scan.py <state-file> [--mode orphan|junk|uninstall|usage|large]",
               file=sys.stderr)
         return 2
 
@@ -98,6 +99,9 @@ def main():
     elif mode == "usage":
         state = usage.UsageState()
         target = usage.run_usage_scan
+    elif mode == "large":
+        state = large.LargeState()
+        target = large.run_large_scan
     else:
         state = core.ScanState()
         target = core.run_scan

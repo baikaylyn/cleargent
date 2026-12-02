@@ -25,6 +25,8 @@
     NSMenu *appMenu = [[NSMenu alloc] init];
     appItem.submenu = appMenu;
     [appMenu addItemWithTitle:@"关于 ClearGent" action:@selector(orderFrontStandardAboutPanel:) keyEquivalent:@""];
+    NSMenuItem *updateItem = [appMenu addItemWithTitle:@"检查更新…" action:@selector(checkForUpdates:) keyEquivalent:@""];
+    updateItem.target = self;
     [appMenu addItem:[NSMenuItem separatorItem]];
     [appMenu addItemWithTitle:@"隐藏 ClearGent" action:@selector(hide:) keyEquivalent:@"h"];
     [appMenu addItemWithTitle:@"隐藏其他" action:@selector(hideOtherApplications:) keyEquivalent:@""];

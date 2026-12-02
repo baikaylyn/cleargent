@@ -127,6 +127,10 @@ function isJunk() {
   return state.mode === "junk";
 }
 
+function isLarge() {
+  return state.mode === "large";
+}
+
 function isUninstall() {
   return state.mode === "uninstall";
 }
@@ -273,16 +277,19 @@ function renderList() {
       ? "正在扫描…"
       : (isUninstall() ? "还没有扫描过应用"
         : (isUsage() ? "没有发现使用记录"
-          : (isJunk() ? "没有发现可清理缓存" : "没有发现残留")));
+          : (isLarge() ? "没有发现大文件"
+            : (isJunk() ? "没有发现可清理缓存" : "没有发现残留"))));
     el("empty-t2").textContent = state.running
       ? "首次扫描需要一些时间，正在计算目录体积"
       : (isUninstall()
         ? "点右上角「重新扫描」，列出已安装应用和它们的关联文件"
         : (isUsage()
           ? "记录可能已经被清理过；打开一些应用或文件后，再重新扫描"
-          : (isJunk()
-            ? "缓存可能都很新，或者没有已安装应用的缓存；可以稍后重新扫描"
-            : "系统很干净，或者可以重新扫描一次")));
+          : (isLarge()
+            ? "主目录里没有 ≥ 200MB 的文件；也可以重新扫描一次"
+            : (isJunk()
+              ? "缓存可能都很新，或者没有已安装应用的缓存；可以稍后重新扫描"
+              : "系统很干净，或者可以重新扫描一次"))));
     return;
   }
 
@@ -960,6 +967,17 @@ function renderFooter() {
     el("sel-info").textContent = "";
     return;
   }
+
+  // 大文件不做批量勾选：这些是用户自己的素材和安装包，逐项确认比「全选」稳
+  if (isLarge()) {
+    el("select-all").style.display = "none";
+    btn.style.display = total.length ? "" : "none";
+    btn.disabled = total.length === 0;
+    el("sel-info").textContent = total.length
+      ? `已选 ${total.length} 项 · ${formatSize(size)}`
+      : "按体积从大到小排列 · 勾选后才可删除";
+    return;
+  }
   el("select-all").style.display = "";
   btn.style.display = "";
 
@@ -1058,13 +1076,19 @@ function render() {
       ? `列出 /Applications 与 ~/Applications 里的应用，以及它们在 ~/Library 下的关联文件。<br><br>
          点开一个应用，勾选要一起删除的关联文件再卸载；应用和关联文件会进入同一批次，可整体撤销。<br><br>
          Apple 系统应用不允许卸载。`
+      : (isLarge()
+        ? `列出主目录里 ≥ 200MB 的文件与资源包（应用包、照片图库这类按整体算），
+           按体积从大到小排列，最多 200 个。<br><br>
+           隐藏目录（.ssh、.git 这类）和 node_modules 之类碎文件堆不参与扫描，
+           它们是缓存或凭据，不该在这个视图里动。<br><br>
+           大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。`
       : (isUsage()
         ? `使用记录包括最近启动的应用、最近打开的文件、最近连接的服务器与主机、各应用自己的最近文档列表，以及下载来源记录。<br><br>
            清理只会清空这些历史列表，不会删除应用、文件或账号数据；默认全选。<br><br>
            所有删除仍先进入废纸篓，可撤销。`
         : `只列出在系统中找不到对应应用的数据。<br><br>
            所有删除都进废纸篓，可随时恢复。<br><br>
-           系统组件一律不列出。`));
+           系统组件一律不列出。`)));
   renderBanner();
   renderHeader();
   renderScanFlow();
@@ -1073,6 +1097,7 @@ function render() {
   applyView();
   renderDetail();
   renderFooter();
+  applyServiceFocus();
   // 详情面板和页脚都会改变主区的可用高度。render() 里前面的渲染都是同步的，
   // 但页脚文字（撤销按钮、提示语）会在这一轮末尾才定高，所以排树图要放到最后，
   // 并在下一个任务里再补一次 —— 否则方块按旧高度铺，底部会差出一条空带。
@@ -1082,6 +1107,26 @@ function render() {
       if (state.view === "map") renderMap();
     }, 0);
   }
+}
+
+// Finder 右键「用 ClearGent 卸载」带进来的应用：命中后选中并滚到视野里，只做一次。
+// 扫描还没出结果时先不动，等下一轮轮询再试（token 记录在闭包里）。
+let lastFocusToken = null;
+
+function applyServiceFocus() {
+  const f = state.focus;
+  if (!f || !isUninstall()) return;
+  if (lastFocusToken === f.token) return;
+  const app = state.items.find((i) => i.path === f.path) ||
+    (f.bundleId ? state.items.find((i) => i.bundleId === f.bundleId) : null);
+  if (!app) return;
+  lastFocusToken = f.token;
+  state.selection.clear();
+  state.inspecting = app.path;
+  renderDetail();
+  renderFooter();
+  const row = document.querySelector(`#list .row[data-path="${cssEsc(app.path)}"]`);
+  if (row) row.scrollIntoView({ block: "center" });
 }
 
 // 列表 / 分布两种视图共用同一份筛选结果，切换只改可见性
@@ -1244,7 +1289,7 @@ function historyBody(batches) {
     return `
       <div class="panel-row">
         <div class="panel-main">
-          <div class="panel-title">${esc(when)} · ${b.count} 项 · ${b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : "残留"))}</div>
+          <div class="panel-title">${esc(when)} · ${b.count} 项 · ${b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : (b.mode === "large" ? "大文件" : "残留")))}</div>
           <div class="panel-path">${names}${b.count > 3 ? " 等" : ""}</div>
         </div>
         ${b.undone
@@ -1435,6 +1480,8 @@ function applyState(data) {
   state.progress = data.progress || 0;
   state.pending = data.pending || null;
   state.hasCache = !!data.hasCache;
+  // Finder 服务带来的焦点应用（原生持有，可能出现在任意一次状态刷新里）
+  state.focus = data.focus || null;
   state.whitelist = data.whitelist || state.whitelist || [];
   state.recent = Array.isArray(data.recent) ? data.recent : [];
   state.elapsed = data.elapsed || 0;
@@ -1488,7 +1535,7 @@ async function pull() {
     const res = await fetch("/api/state", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ mode: state.mode }),
+      body: "{}",
     });
     applyState(await res.json());
   } catch (e) {
@@ -1672,6 +1719,9 @@ wireWindowDrag();
 window.__onPending = function () {
   pull();
 };
+
+// 原生改了状态（比如 Finder 服务把某个应用设为焦点）后叫前端重新拉一次
+window.__pull = pull;
 
 (async function boot() {
   await pull();

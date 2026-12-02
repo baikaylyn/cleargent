@@ -8,6 +8,7 @@
 #import "AppController.h"
 #import "AppControllerInternal.h"
 #import "ACSupport.h"
+#import "ACFormat.h"
 
 @implementation AppController (Web)
 
@@ -81,6 +82,8 @@
         }
         NSMutableDictionary *out = [self.state mutableCopy];
         out[@"whitelist"] = [self whitelist];
+        // 焦点应用由原生持有：状态被重载（换模式、重扫、前端手拉）后要补回去
+        if (self.focusApp && [self.mode isEqualToString:@"uninstall"]) out[@"focus"] = self.focusApp;
         [self reply:ident payload:out];
     } else if ([path isEqualToString:@"/api/mode"]) {
         NSString *want = payload[@"mode"];

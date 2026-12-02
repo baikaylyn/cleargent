@@ -17,7 +17,7 @@
         return;
     }
     if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"uninstall"] &&
-        ![mode isEqualToString:@"usage"]) {
+        ![mode isEqualToString:@"usage"] && ![mode isEqualToString:@"large"]) {
         mode = @"orphan";
     }
 
@@ -62,7 +62,8 @@
     self.scanTask = task;
     self.state[@"running"] = @YES;
     self.state[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
-        : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…" : @"正在扫描…");
+        : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…"
+        : ([mode isEqualToString:@"large"] ? @"正在统计主目录体积…" : @"正在扫描…"));
     self.state[@"progress"] = @0;
     self.state[@"items"] = @[];
     self.state[@"count"] = @0;
@@ -94,6 +95,8 @@
             snap[@"mode"] = self.scanMode;
             [target removeAllObjects];
             [target addEntriesFromDictionary:snap];
+            // 服务带进来的「待选中应用」不在扫描结果里，每轮补一次
+            if (self.focusApp) target[@"focus"] = self.focusApp;
             if ([self.mode isEqualToString:self.scanMode]) self.state = target;
         }
     }
@@ -118,10 +121,12 @@
     BOOL junk = [mode isEqualToString:@"junk"];
     BOOL un = [mode isEqualToString:@"uninstall"];
     BOOL usage = [mode isEqualToString:@"usage"];
+    BOOL largeMode = [mode isEqualToString:@"large"];
     NSString *status = un ? @"还没有扫描过应用 · 点「重新扫描」开始"
                           : (junk ? @"还没有扫描过缓存 · 点「重新扫描」开始"
                                   : (usage ? @"还没有扫描过使用记录 · 点「重新扫描」开始"
-                                           : @"准备就绪"));
+                                           : (largeMode ? @"还没有扫描过大文件 · 点「重新扫描」开始"
+                                                        : @"准备就绪")));
     return [@{
         @"mode": mode,
         @"running": @NO,
@@ -139,6 +144,7 @@
     if ([mode isEqualToString:@"junk"]) return self.junkState;
     if ([mode isEqualToString:@"uninstall"]) return self.uninstallState;
     if ([mode isEqualToString:@"usage"]) return self.usageState;
+    if ([mode isEqualToString:@"large"]) return self.largeState;
     return self.orphanState;
 }
 
@@ -146,6 +152,7 @@
     if ([mode isEqualToString:@"junk"]) return JunkCachePath();
     if ([mode isEqualToString:@"uninstall"]) return UninstallCachePath();
     if ([mode isEqualToString:@"usage"]) return UsageCachePath();
+    if ([mode isEqualToString:@"large"]) return LargeCachePath();
     return ScanCachePath();
 }
 
@@ -165,6 +172,8 @@
         st[@"status"] = @"显示上次应用列表 · 点「重新扫描」更新";
     } else if ([mode isEqualToString:@"usage"]) {
         st[@"status"] = @"显示上次使用记录 · 点「重新扫描」更新";
+    } else if ([mode isEqualToString:@"large"]) {
+        st[@"status"] = @"显示上次大文件结果 · 点「重新扫描」更新";
     } else {
         st[@"status"] = @"显示上次扫描结果 · 点「重新扫描」更新";
     }
@@ -185,7 +194,8 @@
 
 - (void)switchMode:(NSString *)mode {
     if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"orphan"] &&
-        ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"]) return;
+        ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"] &&
+        ![mode isEqualToString:@"large"]) return;
     if ([mode isEqualToString:self.mode]) return;
     self.mode = mode;
     self.state = [self stateForMode:mode];

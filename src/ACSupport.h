@@ -13,6 +13,7 @@ NSString *ScanCachePath(void);
 NSString *JunkCachePath(void);
 NSString *UninstallCachePath(void);
 NSString *UsageCachePath(void);
+NSString *LargeCachePath(void);
 NSString *WhitelistPath(void);
 NSString *TrashLogPath(void);
 NSString *TrashHistoryPath(void);
