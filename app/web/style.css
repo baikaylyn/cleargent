@@ -1186,6 +1186,8 @@ footer::before {
 
 /* ---------------- 侧栏工具卡 ---------------- */
 
+.tool-card[hidden] { display: none; }
+
 .tool-card {
   display: flex;
   align-items: center;

@@ -44,6 +44,8 @@
 
 /// 其余内部方法：菜单、废纸篓、撤销、卸载、状态项等（实现分散在各文件）
 @interface AppController (Internal)
+- (NSInteger)recentItemsCount;
+- (NSInteger)clearRecentItemsMenu;
 - (void)setupStatusItem;
 - (void)setupMenuPanel;
 - (void)toggleMenuPanel:(id)sender;

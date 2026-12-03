@@ -13,6 +13,9 @@
 from __future__ import annotations
 
 import os
+import shutil
+import subprocess
+import sys
 import time
 
 import core
@@ -23,6 +26,54 @@ RULES_VERSION = 1
 
 SHARED_LIST = "Library/Application Support/com.apple.sharedfilelist"
 PREFS = "Library/Preferences"
+
+# 苹果菜单「最近使用的项目」：lsd 从这些列表文件读出来再画菜单。
+SFL_DIR = os.path.join(HOME, "Library/Application Support/com.apple.sharedfilelist")
+RECENT_STEMS = [
+    "com.apple.LSSharedFileList.RecentApplications",
+    "com.apple.LSSharedFileList.RecentDocuments",
+    "com.apple.LSSharedFileList.RecentServers",
+    "com.apple.LSSharedFileList.RecentHosts",
+    "com.apple.LSSharedFileList.ApplicationRecentDocuments",
+]
+RECENT_SUFFIXES = (".sfl3", ".sfl4", ".sfl2", "")
+
+
+def recent_list_files():
+    """按已知文件名逐个探，不列目录：这个目录被 TCC 锁得只能按路径访问。"""
+    found = []
+    for stem in RECENT_STEMS:
+        for suffix in RECENT_SUFFIXES:
+            p = os.path.join(SFL_DIR, stem + suffix)
+            if os.path.exists(p) or os.path.islink(p):
+                found.append(p)
+    return found
+
+
+def trash_recent_lists():
+    """把最近项目列表文件搬进废纸篓，再让 lsd 重载。返回清掉的个数。"""
+    files = recent_list_files()
+    moved = 0
+    for p in files:
+        dest = os.path.join(HOME, ".Trash",
+                            "%s.%d" % (os.path.basename(p), int(time.time())))
+        try:
+            shutil.move(p, dest)
+            moved += 1
+        except Exception:
+            try:
+                os.remove(p)
+                moved += 1
+            except Exception:
+                pass
+    if moved:
+        try:
+            subprocess.run(["/usr/bin/killall", "lsd"], timeout=3,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        except Exception:
+            pass
+    return moved
+
 
 # 隐私痕迹：这些不是「使用记录」而是真正的个人痕迹，单独列，默认不勾。
 # (相对路径, 展示名, 类型, 这是什么, 清理后会怎样, 是否需要先退出对应程序)
@@ -274,6 +325,12 @@ def run_usage_scan(state: UsageState):
 
 
 if __name__ == "__main__":
+    if "--clear-recent" in sys.argv:
+        print(trash_recent_lists())
+        raise SystemExit(0)
+    if "--count-recent" in sys.argv:
+        print(len(recent_list_files()))
+        raise SystemExit(0)
     st = UsageState()
     run_usage_scan(st)
     for it in st.items:

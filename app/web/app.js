@@ -979,6 +979,16 @@ async function uninstallApp(app) {
   }
 }
 
+/* 苹果菜单「最近使用的项目」：苹果自己那套列表不在文件里，用原生接口清 */
+function renderRecentCard() {
+  const card = el("recent-card");
+  if (!card) return;
+  if (!isUsage()) { card.hidden = true; return; }
+  card.hidden = false;
+  el("recent-sub").textContent = "应用 / 文稿 / 服务器";
+  el("clear-recent").disabled = false;
+}
+
 function renderFooter() {
   if (isHome()) {
     el("select-all").style.display = "none";
@@ -1242,6 +1252,7 @@ function render() {
        「全部重扫」会依次跑完五页，扫的过程中可以继续在其它页面操作。`;
     renderBanner();
     renderHeader();
+    renderRecentCard();
     renderHome();
     renderFooter();
     return;
@@ -1279,6 +1290,7 @@ function render() {
            系统组件一律不列出。`)));
   renderBanner();
   renderHeader();
+  renderRecentCard();
   renderScanFlow();
   renderFilters();
   renderList();
@@ -1816,6 +1828,20 @@ el("search").addEventListener("input", (e) => {
 
 el("rescan").onclick = scan;
 el("scan-all").onclick = scanAll;
+
+el("clear-recent").onclick = async () => {
+  const ok = await askConfirm({
+    title: "清空最近使用的项目？",
+    body: "苹果菜单「最近使用的项目」里的应用、文稿、服务器列表会全部清掉，" +
+          "这和系统里的「清除菜单」是同一件事。<br><br>清空后无法恢复，但不会删除任何文件。",
+    okLabel: "清空",
+  });
+  if (!ok) return;
+  const res = await fetch("/api/clearRecentItems", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  render();
+  setResult(`已清空 ${data.removed || 0} 项最近使用记录`, false);
+};
 
 el("export-btn").onclick = async () => {
   const res = await fetch("/api/export", { method: "POST" });

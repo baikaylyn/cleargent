@@ -120,6 +120,10 @@
         [self handleTrashInfo:ident];
     } else if ([path isEqualToString:@"/api/emptyTrash"]) {
         [self handleEmptyTrash:ident];
+    } else if ([path isEqualToString:@"/api/clearRecentItems"]) {
+        NSInteger removed = [self clearRecentItemsMenu];
+        [self reply:ident payload:@{@"ok": @YES, @"removed": @(removed),
+                                    @"left": @([self recentItemsCount])}];
     } else if ([path isEqualToString:@"/api/scanAll"]) {
         [self startScanAll:ident];
     } else if ([path isEqualToString:@"/api/focusOrphans"]) {

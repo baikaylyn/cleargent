@@ -10,6 +10,7 @@
 #import "AppControllerInternal.h"
 #import "ACSupport.h"
 #import "ACFormat.h"
+#import <CoreServices/CoreServices.h>
 
 @implementation AppController (Actions)
 
@@ -537,6 +538,55 @@
         return;
     }
     [self reply:ident payload:@{@"ok": @YES, @"path": outPath}];
+}
+
+
+/* ---------------- 苹果菜单「最近使用的项目」 ---------------- */
+
+/* 苹果菜单这一份「最近使用的项目」由 lsd 从
+   `~/Library/Application Support/com.apple.sharedfilelist/` 下的
+   `com.apple.LSSharedFileList.Recent*.sfl3` 读出来再画进菜单。
+
+   这个目录被 TCC 锁成「能读、不能列目录、也不能写」，主进程里
+   NSFileManager 连 fileExistsAtPath 都拿不到结果，但 App 拉起的 python 子进程
+   能读到——实测就是这样。所以清空走 python：搬进废纸篓，再让 lsd 重载。
+   macOS 15 上 LSSharedFileList 私有接口已失效（建对象成功、快照恒 0 项）。 */
+
+- (NSInteger)runUsageCLI:(NSString *)flag {
+    NSString *usage = [[[NSBundle mainBundle] resourcePath]
+                       stringByAppendingPathComponent:@"app/usage.py"];
+    if (![[NSFileManager defaultManager] fileExistsAtPath:usage]) return 0;
+
+    NSTask *task = [[NSTask alloc] init];
+    task.launchPath = @"/usr/bin/python3";
+    task.arguments = @[usage, flag];
+    task.environment = @{ @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin",
+                          @"HOME": NSHomeDirectory(),
+                          @"LANG": @"en_US.UTF-8",
+                          @"PYTHONDONTWRITEBYTECODE": @"1" };
+    NSPipe *pipe = [NSPipe pipe];
+    task.standardOutput = pipe;
+    task.standardError = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        [task launch];
+        [task waitUntilExit];
+    } @catch (NSException *exc) {
+        DiagLog(@"最近项目：python 启动失败 %@", exc.reason);
+        return 0;
+    }
+    NSData *data = [[pipe fileHandleForReading] readDataToEndOfFile];
+    NSString *out = [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return (NSInteger)[out integerValue];
+}
+
+- (NSInteger)recentItemsCount {
+    return [self runUsageCLI:@"--count-recent"];
+}
+
+- (NSInteger)clearRecentItemsMenu {
+    NSInteger removed = [self runUsageCLI:@"--clear-recent"];
+    DiagLog(@"清空最近使用的项目：python 报告移除 %ld", (long)removed);
+    return removed;
 }
 
 @end
