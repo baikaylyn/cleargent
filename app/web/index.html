@@ -25,10 +25,11 @@
     </div>
 
     <div class="mode-tabs" id="mode-tabs">
-      <button data-mode="orphan" class="on">残留</button>
+      <button data-mode="home" class="on">主页</button>
+      <button data-mode="orphan">残留</button>
       <button data-mode="junk">缓存</button>
       <button data-mode="uninstall">卸载</button>
-      <button data-mode="usage">记录</button>
+      <button data-mode="usage">隐私</button>
       <button data-mode="large">大文件</button>
     </div>
 
@@ -91,6 +92,25 @@
     </aside>
 
     <main>
+      <div class="home" id="home" hidden>
+        <div class="home-hero">
+          <div class="hero-left">
+            <div class="hero-kicker">可安全清理</div>
+            <div class="hero-line">
+              <span class="hero-num" id="home-num">—</span>
+              <span class="hero-unit">项</span>
+              <span class="hero-sep"></span>
+              <span class="hero-size" id="home-size">—</span>
+            </div>
+            <div class="hero-sub" id="home-sub">五个页面都在这里，先看总量，再决定从哪儿下手</div>
+          </div>
+          <div class="hero-right">
+            <button class="scan-all" id="scan-all">全部重扫</button>
+            <div class="hero-hint" id="home-hint">依次扫完五页，约 1 分钟</div>
+          </div>
+        </div>
+        <div class="home-cards" id="home-cards"></div>
+      </div>
       <div class="scanflow" id="scanflow"></div>
       <div class="map-head" id="map-head" style="display:none">
         <div class="map-legend">

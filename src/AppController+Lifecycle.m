@@ -53,8 +53,10 @@
     self.usageState = [self loadStateAtPath:UsageCachePath() mode:@"usage"];
     self.largeState = [self loadStateAtPath:LargeCachePath() mode:@"large"];
     self.iconCache = [NSMutableDictionary dictionary];
-    self.mode = @"orphan";
-    self.state = self.orphanState;
+    // 启动落在主页：五页的概况一眼看完，想深挖再点进去
+    [self refreshHomeState];
+    self.mode = @"home";
+    self.state = self.homeState;
 
     [self buildMenu];
 

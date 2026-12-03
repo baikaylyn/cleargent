@@ -8,6 +8,7 @@
 #import "AppController.h"
 #import "AppControllerInternal.h"
 #import "ACSupport.h"
+#import "ACFormat.h"
 
 @implementation AppController (Scan)
 
@@ -26,8 +27,11 @@
     }
 
     self.scanMode = mode;
-    self.mode = mode;
-    self.state = [self stateForMode:mode];
+    // 静默扫描（自动收尾、主页「全部重扫」）不改界面上正在看的模式
+    if (!self.quietScan) {
+        self.mode = mode;
+        self.state = [self stateForMode:mode];
+    }
 
     self.statePath = [NSTemporaryDirectory()
         stringByAppendingPathComponent:[NSString stringWithFormat:@"cleargent-%d-%@.state",
@@ -122,6 +126,7 @@
             if ([self.mode isEqualToString:self.scanMode]) self.state = target;
         }
     }
+    if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
     if (!self.scanTask.isRunning) {
         [self.pollTimer invalidate];
         self.pollTimer = nil;
@@ -131,7 +136,133 @@
         [self updateStatusItem];
         // 扫描完成后自动刷新菜单栏文字（后台常驻进程也会走到这里）
         [self refreshTrashState];
+
+        // 自动收尾：这轮静默扫描扫完了，把「几项、多大」挂到提示条上
+        if (self.pendingQuery && [self.scanMode isEqualToString:@"orphan"]) {
+            NSDictionary *of = [self orphanFocusForItems:target[@"items"]
+                                                   query:self.pendingQuery];
+            [self notePendingLeftovers:of];
+            self.pendingQuery = nil;
+        }
+
+        if (self.batchActive) {
+            [self advanceBatchScan];
+        } else if (self.pendingQuery) {
+            // 上一轮被别的模式占着，现在补扫一遍
+            [self prepareLeftoversForPending:self.pendingInfo];
+        }
     }
+}
+
+/* ---------------- 主页：各模式摘要 ---------------- */
+
+static NSArray *ACHomeModes(void) {
+    return @[@"orphan", @"junk", @"uninstall", @"usage", @"large"];
+}
+
+static NSString *ACHomeTitle(NSString *mode) {
+    if ([mode isEqualToString:@"junk"]) return @"缓存";
+    if ([mode isEqualToString:@"uninstall"]) return @"卸载";
+    if ([mode isEqualToString:@"usage"]) return @"隐私";
+    if ([mode isEqualToString:@"large"]) return @"大文件";
+    return @"残留";
+}
+
+/// 从五个模式各自的状态里滚出摘要。都是内存数据，不读盘、不做扫描。
+- (void)refreshHomeState {
+    NSMutableArray *cards = [NSMutableArray array];
+    NSInteger allSafe = 0;
+    double allSafeBytes = 0;
+    for (NSString *mode in ACHomeModes()) {
+        NSMutableDictionary *st = [self stateForMode:mode];
+        NSArray *items = [st[@"items"] isKindOfClass:[NSArray class]] ? st[@"items"] : @[];
+        double bytes = 0;
+        double safeBytes = 0;
+        NSInteger safe = 0;
+        for (NSDictionary *it in items) {
+            if (![it isKindOfClass:[NSDictionary class]]) continue;
+            double b = [it[@"sizeBytes"] doubleValue];
+            bytes += b;
+            if ([it[@"risk"] isEqualToString:@"safe"]) { safe++; safeBytes += b; }
+        }
+        id finished = st[@"finishedAt"];
+        if (!finished || finished == [NSNull null]) finished = [NSNull null];
+        [cards addObject:@{
+            @"mode": mode,
+            @"title": ACHomeTitle(mode),
+            @"count": @(items.count),
+            @"bytes": @(bytes),
+            @"safeCount": @(safe),
+            @"safeBytes": @(safeBytes),
+            @"finishedAt": finished,
+            @"status": st[@"status"] ?: @"",
+            @"hasCache": st[@"hasCache"] ?: @NO,
+            @"running": st[@"running"] ?: @NO,
+            @"progress": st[@"progress"] ?: @0,
+        }];
+        allSafe += safe;
+        allSafeBytes += safeBytes;
+    }
+
+    NSString *status = self.batchActive
+        ? (self.homeState[@"status"] ?: @"正在重扫…")
+        : (allSafe > 0
+           ? [NSString stringWithFormat:@"共有 %ld 项可安全清理，约 %@",
+              (long)allSafe, HumanSize((unsigned long long)allSafeBytes)]
+           : @"五个页面都在这里，点「全部重扫」一次刷新");
+
+    self.homeState = [@{
+        @"mode": @"home",
+        @"running": @(self.batchActive),
+        @"status": status,
+        @"progress": @(self.batchActive ? 1.0 / ACHomeModes().count : 0),
+        @"cards": cards,
+        @"safeCount": @(allSafe),
+        @"safeBytes": @(allSafeBytes),
+        @"batch": @(self.batchActive),
+        @"hasCache": @YES,
+        @"items": @[],
+    } mutableCopy];
+}
+
+/* ---------------- 主页「全部重扫」：排队一把跑完 ---------------- */
+
+- (void)startScanAll:(NSNumber *)ident {
+    if (self.scanTask.isRunning || self.batchActive) {
+        [self reply:ident payload:@{@"ok": @YES, @"started": @NO, @"error": @"扫描进行中"}];
+        return;
+    }
+    self.scanAllQueue = [ACHomeModes() mutableCopy];
+    self.batchActive = YES;
+    [self refreshHomeState];
+    NSString *first = self.scanAllQueue.firstObject;
+    [self.scanAllQueue removeObjectAtIndex:0];
+    self.homeState[@"status"] = [NSString stringWithFormat:@"正在重扫 %@（1/%lu）…",
+                                 ACHomeTitle(first), (unsigned long)ACHomeModes().count];
+    self.quietScan = YES;
+    [self startScan:nil mode:first];
+    self.quietScan = NO;
+    [self reply:ident payload:@{@"ok": @YES, @"started": @YES}];
+}
+
+- (void)advanceBatchScan {
+    NSString *next = self.scanAllQueue.firstObject;
+    if (next) {
+        [self.scanAllQueue removeObjectAtIndex:0];
+        NSUInteger done = ACHomeModes().count - self.scanAllQueue.count - 1;
+        self.homeState[@"status"] = [NSString stringWithFormat:@"正在重扫 %@（%lu/%lu）…",
+                                     ACHomeTitle(next), (unsigned long)(done + 1),
+                                     (unsigned long)ACHomeModes().count];
+        self.quietScan = YES;
+        [self startScan:nil mode:next];
+        self.quietScan = NO;
+        return;
+    }
+    self.scanAllQueue = nil;
+    self.batchActive = NO;
+    [self refreshHomeState];
+    [self.web evaluateJavaScript:@"window.__onPending && window.__onPending()"
+               completionHandler:nil];
 }
 
 // 把结果落盘。下次启动（含后台常驻进程重启）直接读缓存，不再触发系统授权弹窗。
@@ -140,6 +271,10 @@
 }
 
 - (NSMutableDictionary *)defaultStateForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"home"]) {
+        return [@{@"mode": @"home", @"running": @NO, @"status": @"准备就绪",
+                  @"progress": @0, @"cards": @[], @"items": @[]} mutableCopy];
+    }
     BOOL junk = [mode isEqualToString:@"junk"];
     BOOL un = [mode isEqualToString:@"uninstall"];
     BOOL usage = [mode isEqualToString:@"usage"];
@@ -163,6 +298,10 @@
 }
 
 - (NSMutableDictionary *)stateForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"home"]) {
+        if (!self.homeState) [self refreshHomeState];
+        return self.homeState;
+    }
     if ([mode isEqualToString:@"junk"]) return self.junkState;
     if ([mode isEqualToString:@"uninstall"]) return self.uninstallState;
     if ([mode isEqualToString:@"usage"]) return self.usageState;
@@ -171,6 +310,7 @@
 }
 
 - (NSString *)cachePathForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"home"]) return nil;   // 主页只是摘要，不单独存
     if ([mode isEqualToString:@"junk"]) return JunkCachePath();
     if ([mode isEqualToString:@"uninstall"]) return UninstallCachePath();
     if ([mode isEqualToString:@"usage"]) return UsageCachePath();
@@ -203,6 +343,7 @@
 }
 
 - (void)saveScanCacheForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"home"]) return;
     NSMutableDictionary *st = [self stateForMode:mode];
     if (!st) return;
     NSMutableDictionary *snap = [st mutableCopy];
@@ -212,15 +353,53 @@
     [snap removeObjectForKey:@"pending"];
     NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:0 error:NULL];
     if (data) [data writeToFile:[self cachePathForMode:mode] atomically:YES];
+    // 内存里也标一下：主页卡片据此区分「真没有」和「还没扫过」
+    st[@"hasCache"] = @YES;
 }
 
 - (void)switchMode:(NSString *)mode {
     if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"orphan"] &&
         ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"] &&
-        ![mode isEqualToString:@"large"]) return;
+        ![mode isEqualToString:@"large"] && ![mode isEqualToString:@"home"]) return;
     if ([mode isEqualToString:self.mode]) return;
     self.mode = mode;
     self.state = [self stateForMode:mode];
+}
+
+/* ---------------- 自动收尾：App 进废纸篓后台算好残留 ---------------- */
+
+/// 记下「刚被删掉的是哪个应用」，并静默扫一遍残留，把「几项、多大」算出来。
+/// 只准备不执行：真正的删除仍然要用户点一下。
+- (void)prepareLeftoversForPending:(NSDictionary *)payload {
+    if (![payload isKindOfClass:[NSDictionary class]]) return;
+    self.pendingInfo = [payload mutableCopy];
+    NSString *bid = payload[@"bundleId"] ?: @"";
+    NSString *nm = payload[@"name"] ?: @"";
+    if (!bid.length && !nm.length) return;
+    self.pendingQuery = @{ @"bundleId": bid, @"name": nm,
+                           @"token": payload[@"ts"] ?: @0 };
+    // 有扫描在跑就先记着，pollState 结算完会回头补这一轮
+    if ((self.scanTask && self.scanTask.isRunning) || self.batchActive) return;
+    BOOL wasQuiet = self.quietScan;
+    self.quietScan = YES;
+    [self startScan:nil mode:@"orphan"];
+    self.quietScan = wasQuiet;
+}
+
+/// 把扫描算出的命中结果挂到提示条上（只多两个数字，不改任何状态）
+- (void)notePendingLeftovers:(NSDictionary *)focus {
+    if (!self.pendingInfo) return;
+    NSMutableDictionary *p = [self.pendingInfo mutableCopy];
+    p[@"leftovers"] = @{
+        @"count": @([(NSArray *)focus[@"paths"] count]),
+        @"selectable": @([(NSArray *)focus[@"select"] count]),
+        @"bytes": focus[@"bytes"] ?: @0,
+        @"safeBytes": focus[@"safeBytes"] ?: @0,
+        @"ready": @YES,
+    };
+    self.pendingInfo = p;
+    [self.web evaluateJavaScript:@"window.__onPending && window.__onPending()"
+               completionHandler:nil];
 }
 
 @end

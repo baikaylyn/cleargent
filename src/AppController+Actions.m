@@ -439,6 +439,8 @@
     NSString *nm = [query[@"name"] lowercaseString] ?: @"";
     NSMutableArray *matched = [NSMutableArray array];
     NSMutableArray *safe = [NSMutableArray array];
+    double bytes = 0;
+    double safeBytes = 0;
     for (NSDictionary *item in items) {
         NSString *path = item[@"path"];
         if (![path isKindOfClass:[NSString class]]) continue;
@@ -446,10 +448,16 @@
         BOOL hit = (bid.length && [low containsString:bid]) ||
                    (nm.length >= 2 && [low containsString:nm]);
         if (!hit) continue;
+        double b = [item[@"sizeBytes"] doubleValue];
+        bytes += b;
         [matched addObject:path];
-        if ([item[@"risk"] isEqualToString:@"safe"]) [safe addObject:path];
+        if ([item[@"risk"] isEqualToString:@"safe"]) {
+            [safe addObject:path];
+            safeBytes += b;
+        }
     }
     return @{ @"paths": matched, @"select": safe,
+              @"bytes": @(bytes), @"safeBytes": @(safeBytes),
               @"name": query[@"name"] ?: bid,
               @"orgToken": query[@"token"] ?: @0 };
 }

@@ -149,6 +149,21 @@ function isUsage() {
   return state.mode === "usage";
 }
 
+function isHome() {
+  return state.mode === "home";
+}
+
+// 主页卡片用的相对时间（扫描时间点，不说「有改动」）
+function timeAgo(ts) {
+  if (!ts) return "";
+  const d = Date.now() / 1000 - ts;
+  if (d < 60) return "刚刚";
+  if (d < 3600) return `${Math.round(d / 60)} 分钟前`;
+  if (d < 86400) return `${Math.round(d / 3600)} 小时前`;
+  if (d < 86400 * 7) return `${Math.round(d / 86400)} 天前`;
+  return formatDate(ts);
+}
+
 function riskLabel(key) {
   if (isUninstall()) {
     return { safe: "可卸载", caution: "运行中", protected: "系统应用" }[key] || key;
@@ -286,7 +301,7 @@ function renderList() {
     el("empty-t1").textContent = state.running
       ? "正在扫描…"
       : (isUninstall() ? "还没有扫描过应用"
-        : (isUsage() ? "没有发现使用记录"
+        : (isUsage() ? "没有发现隐私痕迹"
           : (isLarge() ? "没有发现大文件"
             : (isJunk() ? "没有发现可清理缓存" : "没有发现残留"))));
     el("empty-t2").textContent = state.running
@@ -294,7 +309,7 @@ function renderList() {
       : (isUninstall()
         ? "点右上角「重新扫描」，列出已安装应用和它们的关联文件"
         : (isUsage()
-          ? "记录可能已经被清理过；打开一些应用或文件后，再重新扫描"
+          ? "浏览历史、终端历史都已经很干净；用一阵子后再扫一次"
           : (isLarge()
             ? "主目录里没有 ≥ 200MB 的文件；也可以重新扫描一次"
             : (isJunk()
@@ -965,6 +980,14 @@ async function uninstallApp(app) {
 }
 
 function renderFooter() {
+  if (isHome()) {
+    el("select-all").style.display = "none";
+    el("undo-last").style.display = "none";
+    el("export-btn").style.display = "none";
+    el("sel-info").textContent = "";
+    el("trash-btn").style.display = "none";
+    return;
+  }
   const total = state.items.filter((i) => state.selection.has(i.path));
   const size = total.reduce((s, i) => s + i.sizeBytes, 0);
   const btn = el("trash-btn");
@@ -1011,6 +1034,12 @@ function renderFooter() {
 
 function renderHeader() {
   el("status").textContent = state.status || "准备就绪";
+  // 主页没有列表/分布、没有筛选，顶栏相关控件一律收起
+  const hideChrome = isHome();
+  el("view-tabs").style.display = hideChrome ? "none" : "";
+  el("search").style.display = hideChrome ? "none" : "";
+  el("scope").hidden = hideChrome || !isLarge();
+  el("rescan").style.display = hideChrome ? "none" : "";
   const bar = el("progress");
   bar.classList.toggle("on", state.running);
   bar.querySelector("i").style.width = `${Math.round(state.progress * 100)}%`;
@@ -1037,12 +1066,30 @@ function renderBanner() {
   }
 
   box.classList.add("on");
+  // 自动收尾：原生在后台已经把它的残留扫好了，这里直接把结果摆出来
+  const lo = p.leftovers || null;
+  let note = "正在检查它的残留…";
+  let label = "清理它的残留";
+  let none = false;
+  if (lo && lo.ready) {
+    if (lo.count) {
+      note = `发现 ${lo.count} 项残留 · ${formatSize(lo.bytes)}，已勾好 ${lo.selectable} 项`;
+      label = lo.selectable
+        ? `清理残留（${formatSize(lo.safeBytes)}）`
+        : "查看残留";
+    } else {
+      note = "没有发现它的残留";
+      label = "没有残留";
+      none = true;
+    }
+  }
   box.innerHTML = `
     <span class="banner-dot"></span>
     <div class="banner-text">
       <b>${esc(p.name)}</b> 刚被移入废纸篓${p.bundleId ? `<span class="banner-id">${esc(p.bundleId)}</span>` : ""}
+      <span class="banner-lo">${esc(note)}</span>
     </div>
-    <button id="banner-scan">清理它的残留</button>
+    <button id="banner-scan"${none ? " disabled" : ""}>${esc(label)}</button>
     <button class="ghost" id="banner-dismiss">忽略</button>`;
 
   el("banner-scan").onclick = async () => {
@@ -1065,6 +1112,111 @@ function renderBanner() {
 
 let lastModeForFx = null;
 
+
+/* ---------------- 主页 ---------------- */
+
+const HOME_ICON = {
+  orphan: "⌫", junk: "◍", uninstall: "▣", usage: "◷", large: "◈",
+};
+
+function homeCard(c) {
+  const pct = Math.round((c.progress || 0) * 100);
+  const now = c.running;
+  const sub = now
+    ? `正在扫描 · ${pct}%`
+    : (c.count
+      ? `${c.count} 项 · ${formatSize(c.bytes || 0)}`
+      : (c.hasCache ? "没有发现可清理内容" : "还没扫描过"));
+  const safe = now ? "" : (c.safeCount
+    ? `可安全清理 ${c.safeCount} 项 · ${formatSize(c.safeBytes || 0)}`
+    : (c.count ? "没有可安全清理项" : ""));
+  // 卡片很窄，只留相对时间；「上次扫描」这个前缀放不下
+  const when = now ? "" : (c.finishedAt ? timeAgo(c.finishedAt) : "还没扫过");
+  return `
+    <div class="hcard" data-mode="${c.mode}">
+      <div class="hcard-head">
+        <span class="hcard-ico">${HOME_ICON[c.mode] || "•"}</span>
+        <span class="hcard-title">${esc(c.title || "")}</span>
+        <span class="hcard-dot${now ? " busy" : ""}"></span>
+      </div>
+      <div class="hcard-num">${now ? "—" : (c.count || 0)}</div>
+      <div class="hcard-sub">${esc(sub)}</div>
+      <div class="hcard-safe">${esc(safe)}</div>
+      <div class="hcard-foot">
+        <span class="hcard-when">${esc(when)}</span>
+        <span class="hcard-acts">
+          <button class="mini" data-open="${c.mode}">查看</button>
+          <button class="mini" data-redo="${c.mode}" ${now ? "disabled" : ""}>重扫</button>
+        </span>
+      </div>
+      <div class="hcard-bar${now ? " on" : ""}"><i style="width:${pct}%"></i></div>
+    </div>`;
+}
+
+function renderHome() {
+  const wrap = el("home");
+  wrap.hidden = false;
+  // 主页没有条目，详情面板要收起来，否则会留着上一页选中项的说明
+  const detail = el("detail");
+  detail.classList.remove("on");
+  detail.classList.remove("tall");
+  detail.innerHTML = "";
+  // 主页没有条目列表，风险/位置筛选在这里无从下手，先收起
+  el("risk-group").style.display = "none";
+  el("loc-group").style.display = "none";
+  ["scanflow", "list-head", "list", "empty", "map", "map-head"].forEach((id) => {
+    const n = el(id); if (n) n.style.display = "none";
+  });
+
+  const cards = Array.isArray(state.cards) ? state.cards : [];
+  const safeCount = state.safeCount || cards.reduce((s, c) => s + (c.safeCount || 0), 0);
+  const safeBytes = state.safeBytes || cards.reduce((s, c) => s + (c.safeBytes || 0), 0);
+
+  el("home-num").textContent = safeCount || 0;
+  el("home-size").textContent = formatSize(safeBytes);
+  el("home-sub").textContent = state.batchActive
+    ? (state.status || "正在依次重扫五个页面…")
+    : (safeCount
+      ? "这些是五个页面里默认就敢清的部分，点进对应页面再确认"
+      : "没有默认可清的内容；也可以逐页重扫看看新变化");
+  el("home-hint").textContent = state.batchActive
+    ? "重扫中 · 可以先去别的页面操作"
+    : "依次扫完五页，约 1 分钟";
+
+  const btn = el("scan-all");
+  btn.disabled = !!state.batchActive;
+  btn.textContent = state.batchActive ? "重扫中…" : "全部重扫";
+
+  el("home-cards").innerHTML = cards.length
+    ? cards.map(homeCard).join("")
+    : `<div class="hcard-empty">还没有任何扫描结果，点「全部重扫」开始</div>`;
+
+  el("home-cards").querySelectorAll("[data-open]").forEach((b) => {
+    b.onclick = () => switchMode(b.dataset.open);
+  });
+  el("home-cards").querySelectorAll("[data-redo]").forEach((b) => {
+    b.onclick = () => rescanQuiet(b.dataset.redo);
+  });
+}
+
+// 只刷新某一页的数据，不把界面切到那一页
+async function rescanQuiet(mode) {
+  await fetch("/api/scan", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ mode, quiet: true }),
+  });
+  await pull();
+}
+
+async function scanAll() {
+  if (state.batchActive) return;
+  const res = await fetch("/api/scanAll", { method: "POST" });
+  const data = await res.json().catch(() => ({}));
+  if (data && data.started === false) setResult(data.error || "正在扫描，稍后再试", true);
+  await pull();
+}
+
 function render() {
   // 模式是这个界面的"主题"：整窗强调色、极光、页签都跟着它走
   document.body.dataset.mode = state.mode;
@@ -1083,6 +1235,23 @@ function render() {
   document.querySelectorAll("#mode-tabs button").forEach((b) => {
     b.classList.toggle("on", b.dataset.mode === state.mode);
   });
+  if (isHome()) {
+    el("note-text").innerHTML = `主页是五个页面的总览：每张卡片显示该页有几项、占多大、<br>
+       其中多少项可以放心清。<br><br>
+       想动手就点「查看」进对应页面；只刷新某一页点「重扫」。<br><br>
+       「全部重扫」会依次跑完五页，扫的过程中可以继续在其它页面操作。`;
+    renderBanner();
+    renderHeader();
+    renderHome();
+    renderFooter();
+    return;
+  }
+  el("home").hidden = true;
+  el("scanflow").style.display = "";
+  ["list-head", "list", "empty", "map", "map-head"].forEach((id) => {
+    const n = el(id); if (n) n.style.display = "";
+  });
+
   el("note-text").innerHTML = isJunk()
     ? `缓存模式只清理已安装应用的可再生成缓存、日志和崩溃报告。<br><br>
        不会删除账号、设置、文档或存档。缓存项默认勾选「应用未运行且 ≥ 10MB」，
@@ -1100,9 +1269,11 @@ function render() {
            它们是缓存或凭据，不该在这个视图里动。<br><br>
            大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。`
       : (isUsage()
-        ? `使用记录包括最近启动的应用、最近打开的文件、最近连接的服务器与主机、各应用自己的最近文档列表，以及下载来源记录。<br><br>
-           清理只会清空这些历史列表，不会删除应用、文件或账号数据；默认全选。<br><br>
-           所有删除仍先进入废纸篓，可撤销。`
+        ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
+           和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>
+           第一层默认勾选，清了只是列表变空；第二层标成「需确认」、默认不勾，
+           因为它们清掉就找不回，浏览器在跑时还会被重新写回，先退出再清。<br><br>
+           不碰账号、密码、书签、.ssh 密钥和 TCC 权限库；删除仍先进入废纸篓，可撤销。`
         : `只列出在系统中找不到对应应用的数据。<br><br>
            所有删除都进废纸篓，可随时恢复。<br><br>
            系统组件一律不列出。`)));
@@ -1536,6 +1707,10 @@ function applyState(data) {
   state.focus = data.focus || null;
   state.whitelist = data.whitelist || state.whitelist || [];
   state.recent = Array.isArray(data.recent) ? data.recent : [];
+  state.cards = Array.isArray(data.cards) ? data.cards : [];
+  state.safeCount = data.safeCount || 0;
+  state.safeBytes = data.safeBytes || 0;
+  state.batchActive = !!data.batch;
   state.elapsed = data.elapsed || 0;
 
   if (switched) {
@@ -1640,6 +1815,7 @@ el("search").addEventListener("input", (e) => {
 });
 
 el("rescan").onclick = scan;
+el("scan-all").onclick = scanAll;
 
 el("export-btn").onclick = async () => {
   const res = await fetch("/api/export", { method: "POST" });

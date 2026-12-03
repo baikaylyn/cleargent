@@ -33,6 +33,11 @@
 - (NSMutableDictionary *)defaultStateForMode:(NSString *)mode;
 - (NSMutableDictionary *)stateForMode:(NSString *)mode;
 - (NSMutableDictionary *)loadStateAtPath:(NSString *)path mode:(NSString *)mode;
+- (void)refreshHomeState;
+- (void)startScanAll:(NSNumber *)ident;
+- (void)advanceBatchScan;
+- (void)prepareLeftoversForPending:(NSDictionary *)payload;
+- (void)notePendingLeftovers:(NSDictionary *)focus;
 - (void)switchMode:(NSString *)mode;
 - (NSString *)cachePathForMode:(NSString *)mode;
 @end

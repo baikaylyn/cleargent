@@ -80,10 +80,13 @@
             !(self.scanTask && self.scanTask.isRunning)) {
             [self switchMode:want];
         }
-        NSMutableDictionary *out = [self.state mutableCopy];
+        if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
+        NSMutableDictionary *out = [[self stateForMode:self.mode] mutableCopy];
         out[@"whitelist"] = [self whitelist];
         // 焦点应用由原生持有：状态被重载（换模式、重扫、前端手拉）后要补回去
         if (self.focusApp && [self.mode isEqualToString:@"uninstall"]) out[@"focus"] = self.focusApp;
+        // 废纸篓提示条同理：切模式后也要还在（含「它的残留几项、多大」）
+        if (self.pendingInfo) out[@"pending"] = self.pendingInfo;
         [self reply:ident payload:out];
     } else if ([path isEqualToString:@"/api/mode"]) {
         NSString *want = payload[@"mode"];
@@ -91,13 +94,20 @@
             [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，暂不能切换"}];
         } else {
             [self switchMode:want];
-            NSMutableDictionary *out = [self.state mutableCopy];
+            if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
+            NSMutableDictionary *out = [[self stateForMode:self.mode] mutableCopy];
             out[@"whitelist"] = [self whitelist];
+            if (self.pendingInfo) out[@"pending"] = self.pendingInfo;
             [self reply:ident payload:out];
         }
     } else if ([path isEqualToString:@"/api/scan"]) {
         BOOL quick = [payload[@"quick"] boolValue];
+        // 主页/单卡「重扫」：只更新那一页的数据，不把界面切走
+        BOOL quiet = [payload[@"quiet"] boolValue];
+        BOOL wasQuiet = self.quietScan;
+        if (quiet) self.quietScan = YES;
         [self startScan:ident mode:payload[@"mode"] ?: self.mode quick:quick];
+        self.quietScan = wasQuiet;
     } else if ([path isEqualToString:@"/api/trash"]) {
         [self handleTrash:payload[@"paths"] ident:ident];
     } else if ([path isEqualToString:@"/api/uninstall"]) {
@@ -110,6 +120,8 @@
         [self handleTrashInfo:ident];
     } else if ([path isEqualToString:@"/api/emptyTrash"]) {
         [self handleEmptyTrash:ident];
+    } else if ([path isEqualToString:@"/api/scanAll"]) {
+        [self startScanAll:ident];
     } else if ([path isEqualToString:@"/api/focusOrphans"]) {
         [self focusOrphansForBundleId:payload[@"bundleId"] name:payload[@"name"]];
         NSMutableDictionary *out = [self.state mutableCopy];
@@ -137,7 +149,10 @@
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.2 * NSEC_PER_SEC)),
                        dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
     } else if ([path isEqualToString:@"/api/clearPending"]) {
+        self.pendingInfo = nil;
+        self.pendingQuery = nil;
         [self.state removeObjectForKey:@"pending"];
+        [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
         [self reply:ident payload:@{@"ok": @YES}];
     } else if ([path isEqualToString:@"/api/ping"]) {
         [self reply:ident payload:@{@"ok": @YES}];

@@ -16,7 +16,8 @@ import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
-import junk  # noqa: E402
+import junk
+import launchd  # noqa: E402
 import large  # noqa: E402
 import uninstall  # noqa: E402
 import usage  # noqa: E402
@@ -78,6 +79,26 @@ def write_state(path, payload):
     os.replace(tmp, path)
 
 
+def _run_orphan_full(state):
+    """残留扫描 + 失效开机项。
+
+    开机项放在最后追加：它只读 plist，秒级完成，不会拖慢原来的扫描；
+    同一路径若已出现在残留结果里，就用这条更精确的替换掉（核心扫描只会
+    给出「残留开机启动项」，而这里能说出到底指向哪个已消失的程序）。
+    """
+    core.run_scan(state)
+    try:
+        extra = launchd.scan_launch_items()
+    except Exception:  # noqa: BLE001  开机项检查失败绝不能拖垮残留扫描
+        return
+    if not extra:
+        return
+    paths = {it["path"] for it in extra}
+    state.items = [it for it in state.items if it["path"] not in paths] + extra
+    state.items.sort(key=lambda x: -x["sizeBytes"])
+    state.status = "扫描完成：发现 %d 项残留" % len(state.items)
+
+
 def main():
     if len(sys.argv) < 2:
         print("usage: scan.py <state-file> [--mode orphan|junk|uninstall|usage|large]",
@@ -106,7 +127,7 @@ def main():
         target = functools.partial(large.run_large_scan, quick=quick)
     else:
         state = core.ScanState()
-        target = core.run_scan
+        target = _run_orphan_full
 
     worker = threading.Thread(target=target, args=(state,), daemon=True)
     worker.start()

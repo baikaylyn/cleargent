@@ -20,6 +20,13 @@
 @property (nonatomic, strong) NSMutableDictionary *largeState;
 @property (nonatomic, copy) NSDictionary *focusApp;   // Finder 服务带进来的待卸载应用
 @property (nonatomic, copy) NSDictionary *orphanQuery;  // 废纸篓提示条带来的「查谁的残留」
+// 自动收尾：App 进废纸篓后偷偷扫一遍残留，把「几项、多大」算好挂到提示条上
+@property (nonatomic, copy) NSDictionary *pendingQuery;
+@property (nonatomic, strong) NSMutableDictionary *pendingInfo;
+@property (nonatomic, assign) BOOL batchActive;        // 主页「全部重扫」正在跑
+@property (nonatomic, assign) BOOL quietScan;          // 后台扫描：不切换界面显示的模式
+@property (nonatomic, strong) NSMutableDictionary *homeState;   // 主页：各模式摘要
+@property (nonatomic, strong) NSMutableArray *scanAllQueue;     // 主页「全部重扫」的待跑队列
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *iconCache;
 @property (nonatomic, copy) NSString *mode;          // 当前界面模式：orphan / junk / uninstall
 @property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式

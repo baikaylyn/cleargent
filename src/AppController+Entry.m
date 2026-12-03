@@ -91,9 +91,13 @@
     [data writeToFile:PendingPath() atomically:YES];   // 落盘，下次启动还能补上
 
     // 同时直接进内存状态，界面立刻能拿到（不必等 1.2s 轮询）
+    self.pendingInfo = [payload mutableCopy];
     if (self.state) self.state[@"pending"] = payload;
 
     [self notifyTrashed:payload];
+
+    // 自动收尾：后台静默扫一遍，把「它的残留有几项、多大」先算好
+    [self prepareLeftoversForPending:payload];
 }
 
 /* ---------------- 尺寸格式化 ---------------- */

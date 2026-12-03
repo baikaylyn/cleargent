@@ -148,7 +148,10 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
     double ts = [obj[@"ts"] doubleValue];
     if (fabs([[NSDate date] timeIntervalSince1970] - ts) > 180) return;
 
+    self.pendingInfo = [obj mutableCopy];
     self.state[@"pending"] = obj;
+    // 别的实例写进来的事件：同样后台算一遍残留
+    [self prepareLeftoversForPending:obj];
     [self.web evaluateJavaScript:@"window.__onPending && window.__onPending()"
                completionHandler:nil];
 }

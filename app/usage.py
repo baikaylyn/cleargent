@@ -1,11 +1,13 @@
-"""本机使用记录扫描。
+"""本机隐私痕迹扫描。
 
-只处理「打开过什么应用、文件、服务器」这类历史记录：
-最近使用的应用 / 最近打开的文件 / 最近连接的服务器与主机 /
-各应用自己的最近文档列表 / 下载与打开来源记录。
+分两层：
+1) 系统「最近使用」——最近的应用 / 文件 / 服务器 / 主机、各应用的最近文档、
+   下载来源记录。删掉只是清空「最近使用」，不动应用和文档。
+2) 更容易被忽略的个人痕迹——Safari 浏览历史与最近关闭的标签、终端命令历史、
+   SSH 连接过的主机。这些记录会直接暴露「你看了什么、敲了什么、连过哪台机器」，
+   所以单独标成「需确认」，默认不勾，且浏览器/终端在跑时只提示不预选。
 
-这些文件都是系统或应用自动维护的列表，删掉只会清空「最近使用」，
-不影响应用、文档和任何账号数据；删除仍走废纸篓，可撤销。
+删除一律进废纸篓，可撤销；不触碰账号、密码、书签和 TCC 权限库。
 """
 
 from __future__ import annotations
@@ -21,6 +23,35 @@ RULES_VERSION = 1
 
 SHARED_LIST = "Library/Application Support/com.apple.sharedfilelist"
 PREFS = "Library/Preferences"
+
+# 隐私痕迹：这些不是「使用记录」而是真正的个人痕迹，单独列，默认不勾。
+# (相对路径, 展示名, 类型, 这是什么, 清理后会怎样, 是否需要先退出对应程序)
+PRIVACY = [
+    ("Library/Safari/History.db", "Safari 浏览历史", "浏览历史",
+     "访问过的网页、搜索词与访问时间，是浏览器里最完整的一份个人轨迹。",
+     "清空后 Safari 的历史记录页会变空，收藏夹、账号、密码和标签页都不受影响。",
+     "Safari"),
+    ("Library/Safari/RecentlyClosedTabs.plist", "最近关闭的标签页", "浏览历史",
+     "记录 Safari 最近关掉的标签，可被「重新打开」还原。",
+     "清空后「最近关闭的标签页」列表消失，已关闭的页面无法从这里找回。",
+     "Safari"),
+    ("Library/Safari/Downloads.plist", "Safari 下载记录", "浏览历史",
+     "Safari 里下载过什么文件、从哪个网址下载的。",
+     "清空后下载列表变空，已下载的文件本身不受影响。",
+     "Safari"),
+    (".zsh_history", "终端命令历史", "终端历史",
+     "zsh 记录下来的每一条命令，常包含路径、token、数据库地址等敏感内容。",
+     "清空后按 ↑ 翻不到旧命令；新开的终端会从空历史重新记录。",
+     ""),
+    (".zsh_sessions", "终端会话历史", "终端历史",
+     "每次开终端留下的会话副本，内容和主历史重复，但会一直堆着。",
+     "清空后终端无法恢复上次会话的窗口与命令；不影响 shell 配置。",
+     ""),
+    (".ssh/known_hosts", "SSH 连接过的主机", "网络痕迹",
+     "记录你用 SSH 连过哪些主机及其指纹，等于一份「去过哪些服务器」的清单。",
+     "清空后下次连接会重新确认主机指纹；已配置的密钥和 .ssh/config 不动。",
+     ""),
+]
 
 # (路径, 是否带 sfl2/sfl3 变体, 展示名, 类型, 这是什么, 清理后会怎样)
 RECORDS = [
@@ -131,6 +162,50 @@ class UsageState:
         }
 
 
+def _running_names() -> set:
+    raw = os.environ.get("AGENTCLEAR_RUNNING_NAMES", "")
+    return {n.strip().lower() for n in raw.split(",") if n.strip()}
+
+
+def _privacy_item(rel, name, kind, what, why, need_app, running_names):
+    path = os.path.join(HOME, rel)
+    if not os.path.exists(path):
+        return None
+    size, approx = _size(path)
+    mtime = core.mtime_of(path) or 0
+    age_days = int(max(0, (time.time() - mtime) / DAY)) if mtime else 9999
+    is_dir = os.path.isdir(path) and not os.path.islink(path)
+    busy = bool(need_app) and need_app.lower() in running_names
+
+    note = why
+    if busy:
+        note = "「%s」正在运行，先退出它再清，否则记录会被重新写回。" % need_app
+
+    evidence = _children(path) if is_dir else ["%s · %s" % (name, _human(size))]
+    return {
+        "name": name,
+        "path": path,
+        "sizeBytes": size,
+        "sizeApprox": approx,
+        "mtime": mtime,
+        "ageDays": age_days,
+        # 这些都是「清掉就找不回」的个人痕迹：标需确认、默认不勾，避免一键误清
+        "risk": "caution",
+        "kind": kind,
+        "category": "privacy",
+        "location": "usageRecords",
+        "locationShort": "隐私痕迹",
+        "whatItIs": what,
+        "whyLeft": note,
+        "confidence": "high",
+        "evidence": evidence or ["记录文件"],
+        "appName": need_app,
+        "running": busy,
+        "defaultSelect": False,
+        "mode": "usage",
+    }
+
+
 def run_usage_scan(state: UsageState):
     state.running = True
     state.items = []
@@ -176,9 +251,18 @@ def run_usage_scan(state: UsageState):
             state.items = list(found)
             state.progress = (index + 1) / total
 
+        # 第二层：真正的个人痕迹（浏览历史 / 终端历史 / SSH 主机）
+        state.status = "正在检查隐私痕迹…"
+        running_names = _running_names()
+        for rel, name, kind, what, why, need_app in PRIVACY:
+            item = _privacy_item(rel, name, kind, what, why, need_app, running_names)
+            if item:
+                found.append(item)
+                state.items = list(found)
+
         state.items = sorted(found, key=lambda x: -x["sizeBytes"])
         state.progress = 1.0
-        state.status = "扫描完成：%d 项使用记录，共 %s" % (
+        state.status = "扫描完成：%d 项隐私隐患，共 %s" % (
             len(state.items),
             _human(sum(i["sizeBytes"] for i in state.items)))
         state.finished_at = time.time()
