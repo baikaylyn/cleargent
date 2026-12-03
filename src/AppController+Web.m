@@ -110,6 +110,13 @@
         [self handleTrashInfo:ident];
     } else if ([path isEqualToString:@"/api/emptyTrash"]) {
         [self handleEmptyTrash:ident];
+    } else if ([path isEqualToString:@"/api/focusOrphans"]) {
+        [self focusOrphansForBundleId:payload[@"bundleId"] name:payload[@"name"]];
+        NSMutableDictionary *out = [self.state mutableCopy];
+        out[@"whitelist"] = [self whitelist];
+        [self reply:ident payload:out];
+    } else if ([path isEqualToString:@"/api/export"]) {
+        [self handleExport:ident];
     } else if ([path isEqualToString:@"/api/undo"]) {
         [self handleUndo:payload[@"batchId"] ident:ident];
     } else if ([path isEqualToString:@"/api/history"]) {

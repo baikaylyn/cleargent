@@ -9,6 +9,7 @@
 #import "AppController.h"
 #import "AppControllerInternal.h"
 #import "ACSupport.h"
+#import "ACFormat.h"
 
 @implementation AppController (Actions)
 
@@ -429,5 +430,105 @@
     [self reply:ident payload:@{@"ok": @YES}];
 }
 
+
+
+/// 废纸篓提示条上的「清理它的残留」：切到残留模式，把这个应用名/bundleId
+/// 能对上的条目挑出来并勾上可安全清理的那些。
+- (NSDictionary *)orphanFocusForItems:(NSArray *)items query:(NSDictionary *)query {
+    NSString *bid = [query[@"bundleId"] lowercaseString] ?: @"";
+    NSString *nm = [query[@"name"] lowercaseString] ?: @"";
+    NSMutableArray *matched = [NSMutableArray array];
+    NSMutableArray *safe = [NSMutableArray array];
+    for (NSDictionary *item in items) {
+        NSString *path = item[@"path"];
+        if (![path isKindOfClass:[NSString class]]) continue;
+        NSString *low = path.lowercaseString;
+        BOOL hit = (bid.length && [low containsString:bid]) ||
+                   (nm.length >= 2 && [low containsString:nm]);
+        if (!hit) continue;
+        [matched addObject:path];
+        if ([item[@"risk"] isEqualToString:@"safe"]) [safe addObject:path];
+    }
+    return @{ @"paths": matched, @"select": safe,
+              @"name": query[@"name"] ?: bid,
+              @"orgToken": query[@"token"] ?: @0 };
+}
+
+- (void)focusOrphansForBundleId:(NSString *)bundleId name:(NSString *)name {
+    NSString *bid = bundleId ?: @"";
+    NSString *nm = name ?: @"";
+    if (!bid.length && !nm.length) return;
+
+    self.orphanQuery = @{ @"bundleId": bid, @"name": nm,
+                          @"token": @([[NSDate date] timeIntervalSince1970]) };
+    if (![self.mode isEqualToString:@"orphan"]) [self switchMode:@"orphan"];
+    if (self.scanTask.isRunning) return;
+
+    NSDictionary *focus = [self orphanFocusForItems:self.state[@"items"] query:self.orphanQuery];
+    if ([(NSArray *)focus[@"paths"] count]) {
+        self.state[@"focus"] = focus;
+        self.state[@"status"] = [NSString stringWithFormat:
+            @"找到 %lu 项与「%@」相关的残留，已勾选 %lu 项可安全清理",
+            (unsigned long)[(NSArray *)focus[@"paths"] count], nm ?: bid,
+            (unsigned long)[(NSArray *)focus[@"select"] count]];
+        return;
+    }
+
+    // 缓存里没有就不硬凑：重扫一遍残留，扫完 pollState 会把焦点补回去
+    self.state[@"focus"] = nil;
+    self.state[@"status"] = [NSString stringWithFormat:@"正在重新扫描，找「%@」的残留…", nm ?: bid];
+    [self startScan:nil mode:@"orphan"];
+}
+
+/// 导出当前视图的清单（CSV，带 BOM，Excel 直接可读）
+- (void)handleExport:(NSNumber *)ident {
+    NSArray *items = self.state[@"items"];
+    if (![items isKindOfClass:[NSArray class]] || !items.count) {
+        [self reply:ident payload:@{@"ok": @NO, @"error": @"当前没有可导出的条目"}];
+        return;
+    }
+
+    NSMutableString *csv = [NSMutableString stringWithString:
+        @"名称,体积,体积(字节),风险,类型,模式,路径,这是什么\n"];
+    for (NSDictionary *it in items) {
+        NSString *name = it[@"name"] ?: @"";
+        NSString *path = it[@"path"] ?: @"";
+        NSString *kind = it[@"kind"] ?: @"";
+        NSString *risk = it[@"risk"] ?: @"";
+        NSString *mode = it[@"mode"] ?: self.mode ?: @"";
+        NSString *desc = it[@"whatItIs"] ?: @"";
+        double bytes = [it[@"sizeBytes"] doubleValue];
+        NSString *human = HumanSize((unsigned long long)bytes);
+
+        NSArray *cols = @[name, human, [NSString stringWithFormat:@"%.0f", bytes],
+                          risk, kind, mode, path, desc];
+        NSMutableArray *quoted = [NSMutableArray array];
+        for (NSString *c in cols) {
+            NSString *v = [c stringByReplacingOccurrencesOfString:@"\"" withString:@"\"\""];
+            [quoted addObject:[NSString stringWithFormat:@"\"%@\"", v]];
+        }
+        [csv appendFormat:@"%@\n", [quoted componentsJoinedByString:@","]];
+    }
+
+    NSDateFormatter *fmt = [[NSDateFormatter alloc] init];
+    fmt.dateFormat = @"yyyyMMdd-HHmm";
+    NSString *name = [NSString stringWithFormat:@"ClearGent-清单-%@.csv",
+                      [fmt stringFromDate:[NSDate date]]];
+    NSString *dir = [NSHomeDirectory() stringByAppendingPathComponent:@"Downloads"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir
+                              withIntermediateDirectories:YES attributes:nil error:NULL];
+    NSString *outPath = [dir stringByAppendingPathComponent:name];
+
+    NSData *bom = [@"\xEF\xBB\xBF" dataUsingEncoding:NSUTF8StringEncoding];
+    NSMutableData *data = [NSMutableData dataWithData:bom];
+    [data appendData:[csv dataUsingEncoding:NSUTF8StringEncoding]];
+    NSError *err = nil;
+    if (![data writeToFile:outPath options:NSDataWritingAtomic error:&err]) {
+        [self reply:ident payload:@{@"ok": @NO,
+                                    @"error": err.localizedDescription ?: @"写入失败"}];
+        return;
+    }
+    [self reply:ident payload:@{@"ok": @YES, @"path": outPath}];
+}
 
 @end

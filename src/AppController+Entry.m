@@ -38,6 +38,22 @@
             break;
         }
     }
+    // cleargent://orphans 不带 path，必须在 path 判空之前处理
+    if ([comps.host isEqualToString:@"orphans"]) {
+        NSMutableDictionary *q = [NSMutableDictionary dictionary];
+        for (NSURLQueryItem *item in comps.queryItems) {
+            if (item.value) q[item.name ?: @""] = item.value;
+        }
+        [self focusOrphansForBundleId:q[@"bundleId"] ?: @"" name:q[@"name"] ?: @""];
+        [self showMainWindow];
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self.web evaluateJavaScript:@"window.__pull && window.__pull()" completionHandler:nil];
+        });
+        [NSApp activateIgnoringOtherApps:YES];
+        return;
+    }
+
     if (!target.length) return;
 
     // cleargent://uninstall?path=… 直接进卸载模式并预选中该应用

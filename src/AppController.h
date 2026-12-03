@@ -19,6 +19,7 @@
 @property (nonatomic, strong) NSMutableDictionary *usageState;
 @property (nonatomic, strong) NSMutableDictionary *largeState;
 @property (nonatomic, copy) NSDictionary *focusApp;   // Finder 服务带进来的待卸载应用
+@property (nonatomic, copy) NSDictionary *orphanQuery;  // 废纸篓提示条带来的「查谁的残留」
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *iconCache;
 @property (nonatomic, copy) NSString *mode;          // 当前界面模式：orphan / junk / uninstall
 @property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式

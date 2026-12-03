@@ -131,6 +131,10 @@ function isLarge() {
   return state.mode === "large";
 }
 
+function isOrphan() {
+  return state.mode === "orphan";
+}
+
 // 大文件扫描范围：全部主目录 / 只用常用目录（下载、影片、文稿、桌面、图片）
 const LARGE_QUICK_KEY = "cleargent.largeQuick";
 function largeQuick() {
@@ -966,6 +970,7 @@ function renderFooter() {
   const btn = el("trash-btn");
 
   el("undo-last").style.display = state.lastBatchId ? "" : "none";
+  el("export-btn").style.display = state.items.length ? "" : "none";
 
   if (isUninstall()) {
     el("select-all").style.display = "none";
@@ -1037,13 +1042,19 @@ function renderBanner() {
     <div class="banner-text">
       <b>${esc(p.name)}</b> 刚被移入废纸篓${p.bundleId ? `<span class="banner-id">${esc(p.bundleId)}</span>` : ""}
     </div>
-    <button id="banner-scan">扫描它的残留</button>
+    <button id="banner-scan">清理它的残留</button>
     <button class="ghost" id="banner-dismiss">忽略</button>`;
 
   el("banner-scan").onclick = async () => {
     await fetch("/api/clearPending", { method: "POST" });
     state.pending = null;
-    await scan();
+    const res = await fetch("/api/focusOrphans", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ bundleId: p.bundleId || "", name: p.name || "" }),
+    });
+    applyState(await res.json());
+    render();
   };
   el("banner-dismiss").onclick = async () => {
     await fetch("/api/clearPending", { method: "POST" });
@@ -1104,6 +1115,7 @@ function render() {
   renderDetail();
   renderFooter();
   applyServiceFocus();
+  applyOrphanFocus();
   // 详情面板和页脚都会改变主区的可用高度。render() 里前面的渲染都是同步的，
   // 但页脚文字（撤销按钮、提示语）会在这一轮末尾才定高，所以排树图要放到最后，
   // 并在下一个任务里再补一次 —— 否则方块按旧高度铺，底部会差出一条空带。
@@ -1118,6 +1130,32 @@ function render() {
 // Finder 右键「用 ClearGent 卸载」带进来的应用：命中后选中并滚到视野里，只做一次。
 // 扫描还没出结果时先不动，等下一轮轮询再试（token 记录在闭包里）。
 let lastFocusToken = null;
+
+let lastOrphanToken = null;
+
+// 废纸篓提示条点了「清理它的残留」后：只圈这个应用相关的安全项
+function applyOrphanFocus() {
+  const f = state.focus;
+  if (!f || !f.orgToken || !isOrphan()) return;
+  const sel = Array.isArray(f.select) ? f.select : [];
+  const first = (f.paths || [])[0];
+
+  // 勾选每次同步：扫描分好几轮推状态，第一轮往往还没有条目，靠 token 会锁死在空集上
+  const want = new Set(sel);
+  const same = want.size === state.selection.size &&
+               [...want].every((p) => state.selection.has(p));
+  if (!same) {
+    state.selection = want;
+    renderFooter();
+  }
+  if (lastOrphanToken === f.orgToken) return;
+  if (!first) return;   // 条目还没到，等下一轮
+  lastOrphanToken = f.orgToken;
+  state.inspecting = first;
+  renderDetail();
+  const row = document.querySelector(`#list .row[data-path="${cssEsc(first)}"]`);
+  if (row) row.scrollIntoView({ block: "center" });
+}
 
 function applyServiceFocus() {
   const f = state.focus;
@@ -1602,6 +1640,16 @@ el("search").addEventListener("input", (e) => {
 });
 
 el("rescan").onclick = scan;
+
+el("export-btn").onclick = async () => {
+  const res = await fetch("/api/export", { method: "POST" });
+  const data = await res.json();
+  if (data && data.ok) {
+    setResult(`清单已导出：${data.path}`, false);
+  } else if (data && !data.cancelled) {
+    setResult(data.error || "导出失败", true);
+  }
+};
 
 el("scope").onclick = () => {
   localStorage.setItem(LARGE_QUICK_KEY, largeQuick() ? "0" : "1");

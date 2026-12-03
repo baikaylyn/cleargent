@@ -106,6 +106,19 @@
             [target addEntriesFromDictionary:snap];
             // 服务带进来的「待选中应用」不在扫描结果里，每轮补一次
             if (self.focusApp) target[@"focus"] = self.focusApp;
+            // 「清理某个 App 的残留」也靠每轮补：扫描会重建整个状态字典
+            if (self.orphanQuery && [self.scanMode isEqualToString:@"orphan"]) {
+                NSDictionary *of = [self orphanFocusForItems:target[@"items"]
+                                                       query:self.orphanQuery];
+                target[@"focus"] = of;
+                NSUInteger hit = [(NSArray *)of[@"paths"] count];
+                NSUInteger sel = [(NSArray *)of[@"select"] count];
+                NSString *who = self.orphanQuery[@"name"] ?: self.orphanQuery[@"bundleId"] ?: @"";
+                target[@"status"] = hit
+                    ? [NSString stringWithFormat:@"找到 %lu 项与「%@」相关的残留，已勾选 %lu 项可安全清理",
+                       (unsigned long)hit, who, (unsigned long)sel]
+                    : [NSString stringWithFormat:@"没有找到「%@」的残留", who];
+            }
             if ([self.mode isEqualToString:self.scanMode]) self.state = target;
         }
     }

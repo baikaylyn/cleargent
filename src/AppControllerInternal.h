@@ -68,6 +68,9 @@
 - (void)handleTrashInfo:(NSNumber *)ident;
 - (void)handleEmptyTrash:(NSNumber *)ident;
 - (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
+- (void)focusOrphansForBundleId:(NSString *)bundleId name:(NSString *)name;
+- (NSDictionary *)orphanFocusForItems:(NSArray *)items query:(NSDictionary *)query;
+- (void)handleExport:(NSNumber *)ident;
 - (void)handleHistory:(NSNumber *)ident;
 - (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
 - (void)startTrashSweep;
