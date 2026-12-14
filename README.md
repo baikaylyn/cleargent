@@ -64,7 +64,7 @@ cd cleargent
 ./build.sh
 ```
 
-`build.sh` 会编译 Objective-C 外壳、组装 `.app`，并安装到 `/Applications`、注册后台常驻服务。图标优先使用仓库内的定稿 `assets/AppIcon.icns`，缺失时才用 `tools/make_icon.py` 现场生成 16–1024 全尺寸。
+`build.sh` 会编译 Objective-C 外壳、组装 `.app`，并安装到 `/Applications`、注册后台常驻服务。图标优先使用仓库内的定稿 `assets/AppIcon.icns`——该文件与 `/Applications/ClearGent.app` 里的真机图标逐字节一致（2026-12-14 校准，白底青色垃圾桶），缺失时才用 `tools/make_icon.py` 现场生成 16–1024 全尺寸。
 
 打包 DMG 用 `./make-dmg.sh`，产物落在 `build/`。
 
