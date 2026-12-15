@@ -1,5 +1,22 @@
 # 更新日志
 
+## 1.6.0 — 2026-12-15
+
+- 新增：**残留模式补齐 3 个位置** —— `HTTPStorages`、`WebKit`、`Cookies`（之前只有卸载模式覆盖，残留模式漏报）
+- 新增：**游戏目录拆分** —— 存档目录仍整块保护，但同级 `ShaderCache` / `shader-cache` 单独列为「谨慎」项；
+  符号链接（如缓存迁到外置盘后留下的链接）只提示指向与体积，删除只删链接；链接断开（外置盘未挂载）会明确标出
+- 新增：**Application Support 自动发现** —— 对已安装应用的数据目录有界递归（深度 ≤ 3），只认已知缓存叶子
+  （Cache / Code Cache / GPUCache / Dawn* / GrShaderCache / ShaderCache / CachedData 等）与 ≥100MB 的应用日志目录，
+  不再依赖逐条硬编码的 `PROFILE_RULES`；登录态、数据库、聊天记录等 `FORBIDDEN_NAMES` 一律跳过，不跟随软链
+- 新增：**隐藏目录与临时目录白名单** —— `~/.unicom_monitor/trash`、`~/.npm/_cacache`、`~/.gradle/caches`、
+  `~/.cache/babeldoc`、`~/.cache/huggingface`、`~/Library/Arduino15/{staging,tmp}`，以及 `$TMPDIR` 里超过 1 天的
+  `pip-unpack-*` / `com.microsoft.*` 等安装包残渣（谨慎档，不默认勾选）
+- 修复：`~/Library/Caches/DoubaoWork` 这类「目录名是产品名、bundle id 是另一套」的应用缓存漏扫
+- 修复：`VENDOR_CACHE_PATHS` 里 `Microsoft Edge-headless` 是永不命中的死规则（实际在 Application Support），已移除
+- 改进：**大文件模式**纳入主目录顶层的隐藏大目录（`.workbuddy` / `.gradle` / `.cache` 等，整体计体积），
+  并新增「目录汇总」——没有 ≥200MB 单文件、但整个目录 ≥400MB 时按目录列出；扫描范围更完整
+- 改进：**搜索**支持按路径匹配；搜索无结果时提示「只搜索当前页已扫出的结果」，不再让人误以为全盘都没有
+
 ## 1.5.1 — 2026-12-03
 
 - 新增：隐私页「最近使用的项目」工具卡，一键清空苹果菜单里的应用 / 文稿 / 服务器列表（等同系统「清除菜单」，不删任何文件）

@@ -33,6 +33,15 @@ PRUNE_NAMES = {
     "Photos Library.photoslibrary/incomplete",
 }
 
+# 主目录顶层允许参与统计的隐藏目录里，这些一律跳过（系统/隐私/版本库）
+HIDDEN_SKIP_TOP = {
+    ".Trash", ".Trashes", ".Spotlight-V100", ".fseventsd",
+    ".DocumentRevisions-V100", ".TemporaryItems", ".ssh", ".gnupg", ".git",
+}
+
+# 目录汇总门槛：没有 ≥200MB 的单文件、但整个目录 ≥400MB 时，按目录汇总列出
+DIR_MIN_SIZE = 400 * 1024 * 1024
+
 # 资源包：当成一个整体算体积，不列里面的散文件
 ATOMIC_SUFFIXES = (
     ".photoslibrary", ".musiclibrary", ".tvlibrary", ".imovielibrary",
@@ -172,24 +181,56 @@ def _add(state, found, path, size, approx):
     state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
 
 
-def _walk(state, path: str, found, started: float, top: str):
-    if time.time() - started > MAX_SECONDS:
+def _add_dir(state, found, path, size, approx, kind="目录（多小文件）"):
+    """把一整个目录当一条列出（里面没有 ≥200MB 的单文件，但小文件加起来很大）。"""
+    if size < DIR_MIN_SIZE:
         return
+    item = _make_item(path, size, approx, state.scanned_dirs)
+    item["kind"] = kind
+    if kind == "隐藏目录（占用）":
+        item["whatItIs"] = ("这是主目录下的隐藏目录，整体占用 %s，位于「%s」。"
+                            "隐藏目录不在常规清理范围里，这里只把它的大小摆出来。"
+                            % (_human(size), item["locationShort"]))
+        item["whyLeft"] = ("可能是开发工具、运行时或应用的数据目录。删除会整个目录进废纸篓、"
+                           "可恢复，但可能影响依赖它的工具或丢失数据；确认不是自己在用的目录再动手。")
+    else:
+        item["whatItIs"] = ("这是一个目录的汇总体积：里面没有 ≥%s 的单个文件，但小文件加起来 %s，"
+                            "位于「%s」。" % (_human(MIN_SIZE), _human(size), item["locationShort"]))
+        item["whyLeft"] = ("大文件模式按体积找占地方的东西：这种目录通常是一堆小文件堆出来的。"
+                           "删除会整个目录进废纸篓、可恢复；确认不是应用数据或项目源码再动手。")
+    item["evidence"] = ["%s · 目录汇总" % _human(size), item["name"]]
+    found.append(item)
+    if len(found) > MAX_ITEMS * 2:
+        found.sort(key=lambda x: -x["sizeBytes"])
+        del found[MAX_ITEMS:]
+    state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
+
+
+def _walk(state, path: str, found, started: float, top: str,
+          depth: int = 0, allow_aggregate: bool = True):
+    """统计目录体积。返回 (目录总体积, 是否已产出 ≥200MB 的条目)。"""
+    if time.time() - started > MAX_SECONDS:
+        return 0, False
     try:
         entries = list(os.scandir(path))
     except OSError:
-        return
+        return 0, False
     state.scanned_dirs += 1
     if state.scanned_dirs % 240 == 0:
         state.status = "正在统计：%s…" % (top or path)
         # 目录数没有可靠总量，用收敛曲线给一个「有在动」的进度
         state.progress = min(0.95, 1 - 1.0 / (1.0 + state.scanned_dirs / 1500.0))
+    total = 0
+    has_big = False
     for entry in entries:
         name = entry.name
-        if name.startswith("."):
-            continue
         if name in PRUNE_NAMES:
             continue
+        hidden = name.startswith(".")
+        if hidden:
+            # 只允许主目录顶层的隐藏目录（如 ~/.workbuddy / ~/.gradle）整体参与统计
+            if depth != 0 or top or name in HIDDEN_SKIP_TOP:
+                continue
         try:
             if entry.is_symlink():
                 continue
@@ -197,18 +238,37 @@ def _walk(state, path: str, found, started: float, top: str):
         except OSError:
             continue
         if is_dir:
+            if hidden:
+                size, approx = _dir_size(entry.path)
+                total += size
+                if size >= MIN_SIZE:
+                    _add_dir(state, found, entry.path, size, approx, "隐藏目录（占用）")
+                    has_big = True
+                continue
             if name.endswith(ATOMIC_SUFFIXES):
                 size, approx = _dir_size(entry.path)
-                _add(state, found, entry.path, size, approx)
+                total += size
+                if size >= MIN_SIZE:
+                    _add(state, found, entry.path, size, approx)
+                    has_big = True
                 continue
-            _walk(state, entry.path, found, started, top)
+            sub_total, sub_big = _walk(state, entry.path, found, started, top,
+                                       depth + 1)
+            total += sub_total
+            has_big = has_big or sub_big
         else:
             try:
                 size = entry.stat(follow_symlinks=False).st_size
             except OSError:
                 continue
+            total += size
             if size >= MIN_SIZE:
                 _add(state, found, entry.path, size, False)
+                has_big = True
+    if (not has_big and allow_aggregate and depth >= 2 and total >= DIR_MIN_SIZE):
+        _add_dir(state, found, path, total, False)
+        has_big = True
+    return total, has_big
 
 
 def run_large_scan(state: LargeState, quick: bool = False):

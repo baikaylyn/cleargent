@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.5.1-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.6.0-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
@@ -45,7 +45,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 
-> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.5.1（build 13）。
+> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.6.0（build 14）。
 
 ## 下载
 

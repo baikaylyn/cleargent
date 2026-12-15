@@ -32,7 +32,7 @@ SIZE_CAP = 120_000                     # 单个目录最多统计这么多文件
 
 # 规则版本：改了扫描规则就 +1，原生侧发现缓存版本不一致会重扫，
 # 避免用户升级后还在看旧规则的列表。
-RULES_VERSION = 2
+RULES_VERSION = 3
 
 WHITELIST_PATH = os.path.join(
     HOME, "Library/Application Support/ClearGent/whitelist.json")
@@ -66,12 +66,13 @@ CACHE_SKIP_NAMES = {"metadata", "cloudkit", "familycircled", "com.apple"}
 VENDOR_CACHE_PATHS = [
     ("Google/Chrome", "Chrome", "com.google.Chrome"),
     ("Microsoft Edge", "Microsoft Edge", "com.microsoft.edgemac"),
-    ("Microsoft Edge-headless", "Microsoft Edge", "com.microsoft.edgemac"),
     ("Trae CN", "Trae", "cn.trae.app"),
     ("Visual Studio Code", "Visual Studio Code", "com.microsoft.VSCode"),
     ("Homebrew", "Homebrew", ""),
     ("pip", "pip", ""),
 ]
+# 注：Microsoft Edge-headless 的目录实际在 Application Support 而不是 ~/Library/Caches，
+# 写在这张表里永远不命中，已移除；它由下面的 Application Support 通用叶子扫描覆盖。
 
 # Application Support 下的 profile：只清这些叶子目录
 PROFILE_RULES = [
@@ -93,6 +94,32 @@ DEV_CACHES = [
     ("Library/Developer/Xcode/iOS DeviceSupport", "iOS 设备支持文件", "safe"),
     ("Library/Developer/Xcode/Archives", "Xcode 归档", "caution"),
 ]
+
+# ---------------------------------------------------------------- 隐藏目录与临时目录白名单
+#
+# 主目录下以 . 开头的缓存、以及系统临时目录里的安装包，之前完全扫不到。
+# 只列明确认识的位置（白名单），不递归整棵隐藏目录树；默认不勾选（caution），
+# 让用户自己确认。新增已知位置就往这张表里加一行。
+HOME_HIDDEN_CACHES = [
+    # (相对 $HOME 路径, 展示名, 风险)
+    (".unicom_monitor/trash", "旧版构建回收站（WebGent）", "safe"),
+    (".npm/_cacache", "npm 下载缓存", "safe"),
+    (".gradle/caches", "Gradle 依赖缓存", "caution"),
+    (".cache/babeldoc", "babeldoc 缓存", "safe"),
+    (".cache/huggingface", "HuggingFace 模型缓存", "caution"),
+    ("Library/Arduino15/staging", "Arduino 下载暂存", "safe"),
+    ("Library/Arduino15/tmp", "Arduino 临时文件", "safe"),
+]
+
+# 系统临时目录里按前缀认的安装包/解包残渣（只在超过 1 天没动时列出）
+TMP_PREFIXES = ("pip-unpack-", "pip-build-", "pip-install-", "com.microsoft.")
+TMP_MIN_AGE_DAYS = 1
+
+# Application Support 下的有界自动发现：
+# 对已安装应用的数据目录向下最多走 3 层，只认已知可清叶子名与超大日志目录。
+APP_SUPPORT_MAX_DEPTH = 3
+APP_LOG_DIR_NAMES = {"log", "logs"}
+APP_LOG_MIN_BYTES = 100 * 1024 * 1024
 
 
 def _human(n: int) -> str:
@@ -278,9 +305,13 @@ class JunkState:
 
 
 def _add(state, item, found, min_size):
-    if item["sizeBytes"] >= min_size:
-        found.append(item)
-        state.items = sorted(found, key=lambda x: -x["sizeBytes"])
+    if item["sizeBytes"] < min_size:
+        return
+    # 同一路径可能被多条规则命中（如 PROFILE_RULES 与通用叶子扫描），只保留先到的一条
+    if any(f.get("path") == item.get("path") for f in found):
+        return
+    found.append(item)
+    state.items = sorted(found, key=lambda x: -x["sizeBytes"])
 
 
 def _scan_cache_roots(state, installed, bids, names, whitelist, found):
@@ -327,7 +358,12 @@ def _known_bundle_dir(entry: str, installed: core.InstalledApps) -> bool:
     low = entry.lower()
     if low in installed.bundle_ids:
         return True
-    return any(low.startswith(bid + ".") for bid in installed.bundle_ids)
+    if any(low.startswith(bid + ".") for bid in installed.bundle_ids):
+        return True
+    # 目录名是产品名、bundle id 却是另一套的情况（如 DoubaoWork ↔ com.work.pc.doubao）
+    if installed.display_for(entry):
+        return True
+    return False
 
 
 def _scan_profiles(state, installed, bids, names, whitelist, found):
@@ -448,6 +484,127 @@ def _scan_crashes(state, installed, bids, names, whitelist, found):
         state.progress = 0.90 + 0.10 * (index + 1) / total
 
 
+def _walk_app_leaves(state, path, label, depth, app, ident, installed, bids, names,
+                     whitelist, found):
+    """在某个应用的数据目录里有界递归，只收已知可清叶子与超大日志目录。"""
+    try:
+        children = sorted(os.listdir(path))
+    except OSError:
+        return
+    for child in children:
+        if child.startswith(".") or child in FORBIDDEN_NAMES:
+            continue
+        cpath = os.path.join(path, child)
+        if os.path.islink(cpath) or not os.path.isdir(cpath):
+            continue
+        if _whitelisted(cpath, whitelist):
+            continue
+        low = child.lower()
+        if child in SAFE_LEAVES or child in CONFIRM_LEAVES:
+            risk = "caution" if child in CONFIRM_LEAVES else "safe"
+            item = _make_item("%s · %s" % (label, child), cpath, "cache",
+                              "应用缓存", "junkAppSupport", "应用数据",
+                              app, ident, installed, bids, names, risk_hint=risk)
+            _add(state, item, found, MIN_LIST_CACHE)
+            continue
+        if low in APP_LOG_DIR_NAMES and depth <= 2:
+            size, _approx = _size_capped(cpath)
+            if size >= APP_LOG_MIN_BYTES:
+                item = _make_item("%s · %s" % (label, child), cpath, "log",
+                                  "应用日志", "junkAppSupport", "应用数据",
+                                  app, ident, installed, bids, names,
+                                  risk_hint="caution")
+                item["whyLeft"] = (
+                    "这是「%s」写在支持数据目录里的运行日志（%s）。删掉不影响功能，"
+                    "但排查问题时可能还要用；不默认勾选。" % (app, _human(size)))
+                _add(state, item, found, MIN_LIST_CACHE)
+            continue
+        if depth < APP_SUPPORT_MAX_DEPTH:
+            _walk_app_leaves(state, cpath, label, depth + 1, app, ident,
+                             installed, bids, names, whitelist, found)
+
+
+def _scan_app_support_leaves(state, installed, bids, names, whitelist, found):
+    """Application Support：已安装应用的数据目录里，自动发现可清缓存叶子与超大日志目录。
+
+    之前只硬编码了 9 条 PROFILE_RULES，豆包 / 微信开发者工具这类应用的内置缓存
+    完全扫不到。这里改成按已安装应用自动发现：只认已知叶子名，深度 ≤ 3，
+    不跟随软链，FORBIDDEN_NAMES 一律跳过（登录态、数据库、聊天记录不动）。
+    """
+    support = os.path.join(HOME, "Library/Application Support")
+    try:
+        entries = sorted(os.listdir(support))
+    except OSError:
+        return
+    total = max(1, len(entries))
+    for index, entry in enumerate(entries):
+        if entry.startswith(".") or entry.lower() in CACHE_SKIP_NAMES \
+                or core._is_system(entry):
+            continue
+        root = os.path.join(support, entry)
+        if os.path.islink(root) or not os.path.isdir(root):
+            continue
+        if _whitelisted(root, whitelist):
+            continue
+        if not _known_bundle_dir(entry, installed):
+            continue
+        app = installed.display_for(entry) or entry
+        state.status = "正在检查 %s 的应用数据…" % app
+        _walk_app_leaves(state, root, entry, 1, app, entry, installed, bids,
+                         names, whitelist, found)
+        state.progress = 0.70 + 0.10 * (index + 1) / total
+
+
+def _scan_home_hidden(state, installed, bids, names, whitelist, found):
+    """主目录下已知的隐藏缓存/回收站位置（白名单，不递归整棵隐藏目录树）。"""
+    for rel, label, risk in HOME_HIDDEN_CACHES:
+        path = os.path.join(HOME, rel)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if _whitelisted(path, whitelist):
+            continue
+        state.status = "正在检查 %s…" % label
+        item = _make_item(label, path, "cache", "隐藏目录缓存", "junkHidden",
+                          "隐藏目录", label, os.path.basename(path),
+                          installed, bids, names, risk_hint=risk)
+        item["whyLeft"] = (
+            "这是位于隐藏目录的已知可清位置（~/%s）。删除后相关工具会在下次使用时"
+            "重新生成或重新下载，不会动到项目源码与文档。" % rel)
+        _add(state, item, found, MIN_LIST_CACHE)
+
+
+def _scan_tmp(state, installed, bids, names, whitelist, found):
+    """系统临时目录里的旧安装包/解包残渣（只认前缀，且超过 1 天未修改）。"""
+    tmp = os.environ.get("TMPDIR") or "/tmp"
+    try:
+        entries = sorted(os.listdir(tmp))
+    except OSError:
+        return
+    now = time.time()
+    for entry in entries:
+        if not entry.startswith(TMP_PREFIXES):
+            continue
+        path = os.path.join(tmp, entry)
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if _whitelisted(path, whitelist):
+            continue
+        try:
+            mtime = os.stat(path).st_mtime
+        except OSError:
+            continue
+        if now - mtime < TMP_MIN_AGE_DAYS * DAY:
+            continue
+        state.status = "正在检查临时目录：%s…" % entry
+        item = _make_item(entry, path, "cache", "临时文件", "junkTmp",
+                          "临时目录", entry, entry, installed, bids, names,
+                          risk_hint="caution")
+        item["whyLeft"] = (
+            "系统临时目录里的旧安装包或解包残渣，已超过 1 天没有改动。"
+            "删除后不会影响任何已安装应用；不默认勾选。")
+        _add(state, item, found, MIN_LIST_CACHE)
+
+
 def run_junk_scan(state: JunkState):
     state.running = True
     state.items = []
@@ -468,6 +625,9 @@ def run_junk_scan(state: JunkState):
         _scan_dev(state, installed, bids, names, whitelist, found)
         _scan_logs(state, installed, bids, names, whitelist, found)
         _scan_crashes(state, installed, bids, names, whitelist, found)
+        _scan_app_support_leaves(state, installed, bids, names, whitelist, found)
+        _scan_home_hidden(state, installed, bids, names, whitelist, found)
+        _scan_tmp(state, installed, bids, names, whitelist, found)
 
         state.items = sorted(found, key=lambda x: -x["sizeBytes"])
         state.progress = 1.0

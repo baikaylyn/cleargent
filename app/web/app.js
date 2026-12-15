@@ -111,7 +111,8 @@ function filtered() {
     if (q && !(it.name.toLowerCase().includes(q) ||
                (it.kind || "").toLowerCase().includes(q) ||
                (it.bundleId || "").toLowerCase().includes(q) ||
-               (it.appName || "").toLowerCase().includes(q))) return false;
+               (it.appName || "").toLowerCase().includes(q) ||
+               (it.path || "").toLowerCase().includes(q))) return false;
     return true;
   });
 }
@@ -311,7 +312,7 @@ function renderList() {
         : (isUsage()
           ? "浏览历史、终端历史都已经很干净；用一阵子后再扫一次"
           : (isLarge()
-            ? "主目录里没有 ≥ 200MB 的文件；也可以重新扫描一次"
+            ? "主目录里没有 ≥ 200MB 的文件，也没有 ≥ 400MB 的目录汇总；也可以重新扫描一次"
             : (isJunk()
               ? "缓存可能都很新，或者没有已安装应用的缓存；可以稍后重新扫描"
               : "系统很干净，或者可以重新扫描一次"))));
@@ -321,8 +322,14 @@ function renderList() {
   if (!rows.length) {
     list.style.display = "none";
     empty.style.display = "flex";
-    el("empty-t1").textContent = "当前筛选条件下没有结果";
-    el("empty-t2").textContent = "试试切换左侧的筛选";
+    if (state.query.trim()) {
+      el("empty-t1").textContent = `没有找到「${state.query.trim()}」`;
+      el("empty-t2").textContent =
+        "只搜索当前页已扫出的结果：可以换个关键词，或点「重新扫描」/ 换一页找找";
+    } else {
+      el("empty-t1").textContent = "当前筛选条件下没有结果";
+      el("empty-t2").textContent = "试试切换左侧的筛选";
+    }
     return;
   }
 

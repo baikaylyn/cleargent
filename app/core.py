@@ -31,6 +31,7 @@ class Location:
     symbol: str
     rel: str
     file_based: bool = False
+    exts: tuple = (".plist",)
 
 
 LOCATIONS = [
@@ -42,6 +43,10 @@ LOCATIONS = [
     Location("containers", "Containers", "沙盒容器", "box", "Library/Containers"),
     Location("groupContainers", "Group Containers", "共享容器", "stack", "Library/Group Containers"),
     Location("launchAgents", "LaunchAgents", "开机项", "bolt", "Library/LaunchAgents", True),
+    # 以下三处是常见残留位置，之前只在卸载模式里覆盖，残留模式漏掉了
+    Location("httpStorages", "HTTPStorages", "网络存储", "globe", "Library/HTTPStorages"),
+    Location("webkit", "WebKit", "网页数据", "safari", "Library/WebKit"),
+    Location("cookies", "Cookies", "Cookie", "cookie", "Library/Cookies", True, (".binarycookies",)),
 ]
 
 LOCATION_MAP = {l.key: l for l in LOCATIONS}
@@ -377,13 +382,22 @@ def candidates(location: Location, installed: InstalledApps):
         is_dir = os.path.isdir(full) and not os.path.islink(full)
 
         if location.file_based:
-            if is_dir or not entry.endswith(".plist"):
+            if is_dir:
+                continue
+            matched = None
+            for ext in location.exts:
+                if entry.endswith(ext):
+                    matched = ext
+                    break
+            if matched is None:
                 continue
         else:
             if not is_dir:
                 continue
 
-        ident = entry[:-6] if location.file_based else entry
+        ident = entry
+        if location.file_based:
+            ident = entry[: -len(matched)]
 
         if location.key == "containers":
             bid = _container_identifier(full)
@@ -542,6 +556,30 @@ def analyze(name: str, path: str, location: Location, is_dir: bool, installed: I
             "应用卸载时通常不会移除自己注册的启动项，于是系统每次登录仍会尝试加载一个"
             "已经不存在的程序。这类文件可以安全删除。")
 
+    # 6b) 网络存储（HTTPStorages）
+    if location.key == "httpStorages":
+        return build(
+            "safe", "网络存储",
+            "应用网络层（NSURLSession）的 HTTP 缓存与 Cookie 数据库。",
+            "属于网络临时数据，应用卸载后不会被清理；删除后应用会按需重新建立，"
+            "不会影响账号或文档。")
+
+    # 6c) WebKit 网页数据
+    if location.key == "webkit":
+        return build(
+            "caution", "网页数据",
+            "应用内嵌网页（WebKit）的本地存储、缓存与网站数据。",
+            "应用卸载后这些数据仍留在用户目录；里面可能包含网页登录态，"
+            "删除后需要重新登录该应用的网页部分。")
+
+    # 6d) Cookie 文件
+    if location.key == "cookies":
+        return build(
+            "safe", "Cookie 文件",
+            "应用保存的网页 Cookie（.binarycookies）。",
+            "应用卸载后 Cookie 文件不会自动删除；删掉只会让对应网页登录态失效，"
+            "不影响本地文档。")
+
     # 7) 偏好设置
     if location.key == "preferences":
         return build(
@@ -594,6 +632,112 @@ def _file_size(path: str) -> int:
         return 0
 
 
+# ---------------------------------------------------------------- 游戏目录拆分
+
+SHADER_CACHE_NAMES = {"shadercache", "shader-cache", "shader_cache"}
+
+
+def shader_cache_items(parent: dict, root: str, location: Location) -> list:
+    """游戏存档目录下单独拆出着色器缓存子目录。
+
+    父目录里只要有 save / profile / game-slot 就整块标「游戏存档数据」保护，
+    但同级的 ShaderCache / shader-cache 是可清的（删了只会重新编译）。
+    这里把它们单独列成「谨慎」项，存档仍然锁在父项里。
+    符号链接（比如缓存迁到外置盘后留下的链接）不跟随删除：
+    只提示链接指向哪里，删除只会移除链接本身。
+    """
+    out = []
+
+    def consider(cpath: str):
+        name = os.path.basename(cpath)
+        rel = os.path.relpath(cpath, root)
+        is_link = os.path.islink(cpath)
+        target = cpath
+        if is_link:
+            try:
+                target = os.path.realpath(cpath)
+            except OSError:
+                return
+            if not os.path.isdir(target):
+                # 悬空链接：明确提示，别让用户以为缓存还在
+                out.append({
+                    "id": cpath, "name": rel, "path": cpath,
+                    "location": location.key, "locationTitle": location.title,
+                    "locationShort": location.short, "sizeBytes": 0, "mtime": None,
+                    "risk": "caution", "kind": "着色器缓存链接（已断开）",
+                    "whatItIs": "这是一个指向外部卷的符号链接，但目标目录当前不存在。",
+                    "whyLeft": "缓存本体原本放在外置盘；外置盘没挂载、被改名或目录被删时，"
+                               "链接会断开，游戏读不到缓存就会重新编译一份。",
+                    "confidence": "high", "relatedApp": parent.get("relatedApp"),
+                    "evidence": ["→ " + target], "parent": parent.get("path", ""),
+                })
+                return
+        if not os.path.isdir(target):
+            return
+        try:
+            size = directory_size(target, cap=60000)
+        except OSError:
+            size = 0
+        try:
+            ev = sorted(n for n in os.listdir(target) if not n.startswith("."))[:8]
+        except OSError:
+            ev = []
+        if is_link:
+            what = ("这是一个符号链接，缓存本体放在 %s（%d 项，共 %s）。"
+                    % (target, len(ev), _human_bytes(size)))
+            why = ("删掉只会移除这条链接，不会删除外部卷上的缓存文件；"
+                   "如果外置盘没插，游戏会改为在本机重新编译着色器。")
+            kind = "游戏着色器缓存（外链）"
+        else:
+            what = "游戏着色器（Shader）的编译产物缓存，首次运行预编译后落盘，之后启动直接复用。"
+            why = ("删掉不影响存档，但下次启动需要重新编译着色器，可能多等数分钟；"
+                   "仍在这个游戏里玩的话建议保留。")
+            kind = "游戏着色器缓存"
+        out.append({
+            "id": cpath, "name": rel, "path": cpath,
+            "location": location.key, "locationTitle": location.title,
+            "locationShort": location.short, "sizeBytes": size,
+            "mtime": mtime_of(target), "risk": "caution", "kind": kind,
+            "whatItIs": what, "whyLeft": why, "confidence": "high",
+            "relatedApp": parent.get("relatedApp"), "evidence": ev,
+            "parent": parent.get("path", ""),
+        })
+
+    try:
+        children = sorted(os.listdir(root))
+    except OSError:
+        return out
+    for child in children:
+        if child.startswith("."):
+            continue
+        cpath = os.path.join(root, child)
+        if child.lower() in SHADER_CACHE_NAMES:
+            if os.path.islink(cpath) or os.path.isdir(cpath):
+                consider(cpath)
+            continue
+        if os.path.islink(cpath) or not os.path.isdir(cpath):
+            continue
+        try:
+            subs = sorted(os.listdir(cpath))
+        except OSError:
+            continue
+        for sub in subs:
+            if sub.lower() in SHADER_CACHE_NAMES:
+                sp = os.path.join(cpath, sub)
+                if os.path.islink(sp) or os.path.isdir(sp):
+                    consider(sp)
+    return out
+
+
+def _human_bytes(n) -> str:
+    v = float(n or 0)
+    for unit in ("B", "KB", "MB", "GB", "TB"):
+        if v < 1024 or unit == "TB":
+            return ("%d %s" % (v, unit)) if unit == "B" else ("%.1f %s" % (v, unit))
+        v /= 1024.0
+    return "%.1f TB" % v
+
+
 # ---------------------------------------------------------------- 扫描调度
 
 
@@ -643,6 +787,9 @@ def run_scan(state: ScanState):
                 item = analyze(name, path, location, is_dir, installed)
                 if item:
                     found.append(item)
+                    # 游戏存档目录整块受保护，但同级的着色器缓存可以单独拆出来提示
+                    if is_dir and item.get("kind") == "游戏存档数据":
+                        found.extend(shader_cache_items(item, path, location))
             found.sort(key=lambda x: -x["sizeBytes"])
             state.items = list(found)
 

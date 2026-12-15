@@ -104,5 +104,105 @@ class TestWhitelist(unittest.TestCase):
         self.assertFalse(junk._whitelisted("/Users/x/Library/Caches/foo", []))
 
 
+class _StubInstalled:
+    """_known_bundle_dir 只用到 bundle_ids 与 display_for。"""
+
+    def __init__(self, bundle_ids, names=None):
+        self.bundle_ids = set(b.lower() for b in bundle_ids)
+        self._names = names or {}
+
+    def display_for(self, candidate):
+        return self._names.get(candidate.lower())
+
+    def is_installed(self, candidate):
+        return False
+
+
+class TestKnownBundleDir(unittest.TestCase):
+    def test_bundle_id_exact(self):
+        inst = _StubInstalled(["com.work.pc.doubao"])
+        self.assertTrue(junk._known_bundle_dir("com.work.pc.doubao", inst))
+
+    def test_bundle_id_prefix(self):
+        inst = _StubInstalled(["com.work.pc.doubao"])
+        self.assertTrue(junk._known_bundle_dir("com.work.pc.doubao.helper", inst))
+
+    def test_product_dir_name_matches_display_name(self):
+        # 目录名是产品名 DoubaoWork，bundle id 是 com.work.pc.doubao —— 之前会漏
+        inst = _StubInstalled(["com.work.pc.doubao"], {"doubaowork": "DoubaoWork"})
+        self.assertTrue(junk._known_bundle_dir("DoubaoWork", inst))
+
+    def test_unknown_dir_still_rejected(self):
+        inst = _StubInstalled(["com.work.pc.doubao"], {"doubaowork": "DoubaoWork"})
+        self.assertFalse(junk._known_bundle_dir("SomeOtherThing", inst))
+
+
+class TestShaderCacheSplit(unittest.TestCase):
+    def test_splits_real_shader_cache_from_save_dir(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "GAME")
+            os.makedirs(os.path.join(root, "profile", "save"))
+            cache = os.path.join(root, "ShaderCache")
+            os.makedirs(cache)
+            with open(os.path.join(cache, "blob.bin"), "wb") as fh:
+                fh.write(b"x" * 1024)
+            parent = {"path": root, "relatedApp": None}
+            loc = core.LOCATION_MAP["appSupport"]
+            items = core.shader_cache_items(parent, root, loc)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["kind"], "游戏着色器缓存")
+            self.assertEqual(items[0]["risk"], "caution")
+            self.assertEqual(items[0]["sizeBytes"], 1024)
+            self.assertEqual(items[0]["parent"], root)
+
+    def test_symlinked_cache_is_reported_as_link_not_followed_delete(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "GAME")
+            target = os.path.join(tmp, "external_cache")
+            os.makedirs(root)
+            os.makedirs(target)
+            with open(os.path.join(target, "shader.bin"), "wb") as fh:
+                fh.write(b"y" * 2048)
+            os.symlink(target, os.path.join(root, "ShaderCache"))
+            parent = {"path": root, "relatedApp": None}
+            loc = core.LOCATION_MAP["appSupport"]
+            items = core.shader_cache_items(parent, root, loc)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["kind"], "游戏着色器缓存（外链）")
+            self.assertEqual(items[0]["sizeBytes"], 2048)
+            self.assertIn(target, items[0]["whatItIs"])
+
+    def test_dangling_symlink_is_flagged(self):
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as tmp:
+            root = os.path.join(tmp, "GAME")
+            os.makedirs(root)
+            os.symlink(os.path.join(tmp, "not_mounted"), os.path.join(root, "ShaderCache"))
+            parent = {"path": root, "relatedApp": None}
+            loc = core.LOCATION_MAP["appSupport"]
+            items = core.shader_cache_items(parent, root, loc)
+            self.assertEqual(len(items), 1)
+            self.assertEqual(items[0]["kind"], "着色器缓存链接（已断开）")
+            self.assertEqual(items[0]["sizeBytes"], 0)
+
+
+class TestCookiesLocation(unittest.TestCase):
+    def test_binarycookies_file_is_accepted(self):
+        import tempfile, os
+        from unittest import mock
+        with tempfile.TemporaryDirectory() as tmp:
+            cdir = os.path.join(tmp, "Library", "Cookies")
+            os.makedirs(cdir)
+            open(os.path.join(cdir, "com.example.app.binarycookies"), "w").close()
+            open(os.path.join(cdir, "notes.txt"), "w").close()
+            loc = core.LOCATION_MAP["cookies"]
+            with mock.patch.object(core, "HOME", tmp):
+                got = core.candidates(loc, _StubInstalled([]))
+            idents = [g[0] for g in got]
+            self.assertEqual(idents, ["com.example.app"])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
