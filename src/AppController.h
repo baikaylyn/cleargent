@@ -37,8 +37,10 @@
 @property (nonatomic, copy) NSString *statePath;
 @property (nonatomic, copy) NSString *webDir;
 @property (nonatomic, copy) NSString *scanScript;
-// 应用运行期间自己盯着 ~/.Trash，不依赖 LaunchAgent
+// 应用运行期间自己盯着各卷废纸篓，不依赖 LaunchAgent
 @property (nonatomic, assign) FSEventStreamRef trashStream;
+@property (nonatomic, copy) NSArray<NSString *> *trashWatchPaths;  // 当前事件流实际监听的目录
+@property (nonatomic, strong) NSTimer *volumeDebounce;             // 挂载/卸载后重建监听去抖
 @property (nonatomic, strong) NSMutableArray<NSString *> *liveEvents;
 @property (nonatomic, strong) NSTimer *liveDebounce;
 @property (nonatomic, copy) NSString *lastNotifiedPath;

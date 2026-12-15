@@ -118,6 +118,7 @@
 - (void)afterEmptyTrash;
 - (void)setupTrashWidget;
 - (void)widgetEmptyTrash:(id)sender;
+- (void)requestEmptyTrashWithConfirm:(id)sender;
 - (void)hideTrashWidget:(id)sender;
 @end
 
@@ -129,6 +130,8 @@
 @interface AppController (TrashWatch)
 - (void)startTrashWatch;
 - (void)stopTrashWatch;
+- (void)rebuildTrashStream;
+- (void)stopTrashStreamOnly;
 - (void)startPendingWatch;
 - (BOOL)isStartupReplay;
 - (void)noteTrashPaths:(NSArray *)paths;

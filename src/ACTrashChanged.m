@@ -24,10 +24,15 @@ static void TrashEventCallback(ConstFSEventStreamRef stream, void *info, size_t 
 
 void HandleTrashChanged(void) {
     gTrashEvents = [NSMutableArray array];
-    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    // 与主进程一致：主盘 + 各外置卷废纸篓都要回放，外置盘上删掉的 App 也能提示残留清理。
+    NSArray<NSString *> *trashes = ACExistingTrashDirectories();
+    if (trashes.count == 0) {
+        NSString *mainTrash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+        trashes = @[mainTrash];
+    }
 
     FSEventStreamRef stream = FSEventStreamCreate(NULL, TrashEventCallback, NULL,
-        (__bridge CFArrayRef)@[trash],
+        (__bridge CFArrayRef)trashes,
         FSEventsGetCurrentEventId() - 2000,   // 回放最近若干事件
         0.05,
         kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagNoDefer |

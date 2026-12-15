@@ -203,6 +203,33 @@ static const CGFloat kTrashWidgetScale = 0.72;
 }
 
 - (void)widgetEmptyTrash:(id)sender {
+    [self requestEmptyTrashWithConfirm:sender];
+}
+
+// 所有「用户手动点清空」的原生入口（悬浮窗、菜单栏行）共用的二次确认。
+// 重启后带着权限自动重试的流程不走这里（那是用户此前已确认过的延续动作）。
+- (void)requestEmptyTrashWithConfirm:(id)sender {
+    // 悬浮窗/菜单都是误点高发的小目标，历史上曾多次一点即删；
+    // 默认按钮是「取消」（回车/Esc 都不会删），「清空」标红。
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.alertStyle = NSAlertStyleWarning;
+    alert.messageText = @"清空废纸篓？";
+    if (self.trashCountExact && self.lastKnownCount > 0) {
+        alert.informativeText = [NSString stringWithFormat:
+            @"将永久删除废纸篓中的 %ld 项（约 %@），包括外置磁盘上的项目。此操作不能撤销。",
+            (long)self.lastKnownCount, HumanSize(self.lastKnownSize)];
+    } else {
+        alert.informativeText = @"将永久删除废纸篓中的项目（包括外置磁盘）。此操作不能撤销。";
+    }
+    [alert addButtonWithTitle:@"取消"];
+    NSButton *confirm = [alert addButtonWithTitle:@"清空"];
+    confirm.hasDestructiveAction = YES;
+
+    [NSApp activateIgnoringOtherApps:YES];
+    NSModalResponse response = [alert runModal];
+    // 按钮顺序：取消=First（右、默认），清空=Second（左、红色）
+    if (response != NSAlertSecondButtonReturn) return;
+
     [self emptyTrash:sender];
 }
 
@@ -224,11 +251,23 @@ static const CGFloat kTrashWidgetScale = 0.72;
 }
 
 - (void)openTrash:(id)sender {
+    // Finder 的废纸篓窗口是主盘 + 各外置卷的聚合视图；
+    // 直接 open ~/.Trash 只会打开主盘目录，外置盘删掉的东西看不到。
+    NSAppleScript *script = [[NSAppleScript alloc] initWithSource:
+        @"tell application \"Finder\"\n"
+         "  activate\n"
+         "  open trash\n"
+         "end tell"];
+    NSDictionary *error = nil;
+    if ([script executeAndReturnError:&error]) return;
+
+    DiagLog(@"Finder 打开废纸篓失败，回退打开 ~/.Trash：%@ (%@)",
+            error[NSAppleScriptErrorMessage], error[NSAppleScriptErrorNumber]);
     [[NSWorkspace sharedWorkspace] openURL:[NSURL fileURLWithPath:
         [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"]]];
 }
 
-// 一键清空：直接删掉 ~/.Trash 的直接子项。
+// 一键清空：直接删掉各废纸篓目录（~/.Trash 与外置卷 .Trashes/<uid>）的直接子项。
 // 不走 AppleScript —— 那会触发「想访问其他 App 的数据」授权弹窗，
 // 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次都要重新点一遍。
 - (void)emptyTrash:(id)sender {
@@ -273,24 +312,35 @@ static const CGFloat kTrashWidgetScale = 0.72;
     }
 }
 
-// 直接删除废纸篓内容；列不出目录就返回 NO，交回上层处理
+// 直接删除废纸篓内容；主盘列不出目录就返回 NO，交回上层 Finder 兜底处理
 - (BOOL)emptyTrashDirectly {
     NSArray *items = [self trashContents];
     if (!self.trashCountExact) {
-        DiagLog(@"直删放弃：列不出 ~/.Trash（缺完全磁盘访问权限）");
+        DiagLog(@"直删放弃：列不出主盘 ~/.Trash（缺完全磁盘访问权限）");
         return NO;   // 没有权限，别乱删
     }
 
-    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
-    NSString *prefix = [trash stringByAppendingString:@"/"];
+    // 护栏：只允许删除「某个废纸篓根目录的直接子项」，
+    // 根集合 = ~/.Trash + 各挂载卷 .Trashes/<uid> / .Trash/<uid>。
+    NSSet<NSString *> *roots = [NSSet setWithArray:ACUserTrashDirectories()];
     NSFileManager *fm = [NSFileManager defaultManager];
 
-    NSInteger removed = 0, failed = 0;
+    NSInteger removed = 0, failed = 0, skipped = 0;
     NSString *firstError = nil;
     for (NSString *p in items) {
-        // 护栏：只动 ~/.Trash 的直接子项
-        if (![p hasPrefix:prefix]) continue;
-        if ([[p substringFromIndex:prefix.length] containsString:@"/"]) continue;
+        BOOL isDirectTrashChild = NO;
+        for (NSString *root in roots) {
+            NSString *prefix = [root stringByAppendingString:@"/"];
+            if (![p hasPrefix:prefix]) continue;
+            NSString *rest = [p substringFromIndex:prefix.length];
+            // 相对路径里再含 "/" 说明是废纸篓内容物内部的嵌套路径，跳过
+            if (rest.length > 0 && ![rest containsString:@"/"]) {
+                isDirectTrashChild = YES;
+            }
+            break;
+        }
+        if (!isDirectTrashChild) { skipped++; continue; }
+
         NSError *err = nil;
         if ([fm removeItemAtPath:p error:&err]) {
             removed++;
@@ -304,8 +354,8 @@ static const CGFloat kTrashWidgetScale = 0.72;
         }
     }
     NotifyLog(@"直接清空：删除 %ld 项", (long)removed);
-    DiagLog(@"直删结果：删除 %ld / 失败 %ld / 共 %lu 项%@", (long)removed, (long)failed,
-            (unsigned long)items.count,
+    DiagLog(@"直删结果：删除 %ld / 失败 %ld / 跳过非直接子项 %ld / 共 %lu 项%@",
+            (long)removed, (long)failed, (long)skipped, (unsigned long)items.count,
             firstError ? [@"；首个错误 " stringByAppendingString:firstError] : @"");
     // 只要还剩一项就不算完成，交 Finder 收尾。
     // 实测：受「应用管理」保护的 App（天猫校园.app）即便有 FDA 也删不动，

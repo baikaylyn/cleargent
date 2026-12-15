@@ -104,3 +104,45 @@ NSDictionary *ACReadAppInfo(NSString *appPath) {
 NSString *RetryEmptyPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"retry-empty"];
 }
+
+NSArray<NSString *> *ACUserTrashDirectories(void) {
+    NSMutableArray<NSString *> *dirs = [NSMutableArray array];
+
+    // 主盘（启动卷）用户废纸篓固定是 ~/.Trash。
+    NSString *homeTrash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+    [dirs addObject:homeTrash];
+
+    // 其余挂载卷（U 盘 / 外置 SSD / 网络卷）：Finder 按卷维护 .Trashes/<uid>，
+    // 部分网络卷用 .Trash/<uid>。主盘不能再按 /.Trashes/<uid> 重复计入。
+    NSURL *homeURL = [NSURL fileURLWithPath:NSHomeDirectory()];
+    id homeVolumeID = nil;
+    [homeURL getResourceValue:&homeVolumeID forKey:NSURLVolumeIdentifierKey error:NULL];
+
+    NSString *uid = [NSString stringWithFormat:@"%d", (int)getuid()];
+    NSArray<NSURL *> *volumes = [[NSFileManager defaultManager]
+        mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIdentifierKey]
+                                                options:0];
+    for (NSURL *volume in volumes) {
+        NSString *root = volume.path;
+        if (root.length == 0 || ![root hasPrefix:@"/Volumes/"]) continue;
+        id volumeID = nil;
+        [volume getResourceValue:&volumeID forKey:NSURLVolumeIdentifierKey error:NULL];
+        if (homeVolumeID && volumeID && [homeVolumeID isEqual:volumeID]) continue;
+
+        [dirs addObject:[[root stringByAppendingPathComponent:@".Trashes"]
+                            stringByAppendingPathComponent:uid]];
+        [dirs addObject:[[root stringByAppendingPathComponent:@".Trash"]
+                            stringByAppendingPathComponent:uid]];
+    }
+    return dirs;
+}
+
+NSArray<NSString *> *ACExistingTrashDirectories(void) {
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSString *> *out = [NSMutableArray array];
+    for (NSString *dir in ACUserTrashDirectories()) {
+        BOOL isDir = NO;
+        if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [out addObject:dir];
+    }
+    return out;
+}

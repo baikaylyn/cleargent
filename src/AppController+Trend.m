@@ -237,53 +237,109 @@
 
 /* ---------------- 废纸篓状态 + 菜单栏常驻指示 ---------------- */
 
-// ~/.Trash 默认不允许枚举；有「完全磁盘访问权限」时才能列目录。
-// 列不出来就退回到「已知路径 + 逐个 fileExistsAtPath」——已知路径是可以读的。
+// Finder Dock 废纸篓是聚合视图：主盘 ~/.Trash + 各挂载卷 .Trashes/<uid>。
+// 主盘默认不允许枚举；有「完全磁盘访问权限」时才能列目录。
+// 主盘列不出来时退回到「事件流已知路径 + 逐个 fileExistsAtPath」——已知路径可以读。
 - (NSArray<NSString *> *)trashContents {
-    NSString *trash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
-    NSError *error = nil;
-    // 只在「首次」和「状态翻转」时写诊断，避免 20 秒一轮把日志刷爆
-    static int lastState = -1;   // -1 未知 / 1 可枚举 / 0 不可枚举
-    NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:trash error:&error];
-    if (names) {
-        if (lastState != 1) {
-            DiagLog(@"枚举 ~/.Trash 成功：%lu 项 → 完全磁盘访问权限可用",
-                    (unsigned long)names.count);
-            lastState = 1;
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSString *mainTrash = [NSHomeDirectory() stringByAppendingPathComponent:@".Trash"];
+
+    // 有序集合去重：无 FDA 时事件回放路径可能与仍可枚举的外置卷结果重叠。
+    NSMutableOrderedSet<NSString *> *out = [NSMutableOrderedSet orderedSet];
+    BOOL mainReadable = NO;
+
+    // 诊断只在「状态翻转 / 错误码变化」时写，避免 20 秒一轮刷爆日志。
+    static int lastMainState = -1;   // -1 未知 / 1 可枚举 / 0 不可枚举
+    static NSMutableDictionary<NSString *, NSNumber *> *lastExternalError;
+    static NSMutableSet<NSString *> *loggedExternalOK;
+    if (!lastExternalError) lastExternalError = [NSMutableDictionary dictionary];
+    if (!loggedExternalOK) loggedExternalOK = [NSMutableSet set];
+
+    for (NSString *dir in ACUserTrashDirectories()) {
+        BOOL isMain = [dir isEqualToString:mainTrash];
+
+        // 外置卷的备选目录（如网络卷 .Trash/<uid>）大概率不存在：
+        // 主盘目录固定存在要保留权限诊断，外置目录不存在则静默跳过，
+        // 等它首次出现后下一轮 sweep 自然纳入。
+        if (!isMain) {
+            BOOL isDir = NO;
+            if (![fm fileExistsAtPath:dir isDirectory:&isDir] || !isDir) continue;
         }
-        self.trashCountExact = YES;
-        NSMutableArray *out = [NSMutableArray array];
+
+        NSError *error = nil;
+        NSArray<NSString *> *names = [fm contentsOfDirectoryAtPath:dir error:&error];
+
+        if (!names) {
+            if (isMain) {
+                if (lastMainState != 0) {
+                    DiagLog(@"枚举 ~/.Trash 失败：%@ %ld（%@）",
+                            error.domain ?: @"?", (long)error.code,
+                            error.localizedDescription ?: @"无描述");
+                    lastMainState = 0;
+                }
+            } else {
+                NSNumber *code = @(error.code);
+                if (![lastExternalError[dir] isEqual:code]) {
+                    DiagLog(@"枚举外置废纸篓失败：%@ → %@ %ld（%@）", dir,
+                            error.domain ?: @"?", (long)error.code,
+                            error.localizedDescription ?: @"无描述");
+                    lastExternalError[dir] = code;
+                }
+            }
+            continue;
+        }
+
+        if (isMain) {
+            mainReadable = YES;
+            if (lastMainState != 1) {
+                DiagLog(@"枚举 ~/.Trash 成功：%lu 项 → 完全磁盘访问权限可用",
+                        (unsigned long)names.count);
+                lastMainState = 1;
+            }
+        } else if (lastExternalError[dir]) {
+            DiagLog(@"枚举外置废纸篓恢复：%@（%lu 项）", dir, (unsigned long)names.count);
+            [lastExternalError removeObjectForKey:dir];
+            [loggedExternalOK addObject:dir];
+        } else if (![loggedExternalOK containsObject:dir]) {
+            DiagLog(@"枚举外置废纸篓成功：%@（%lu 项）", dir, (unsigned long)names.count);
+            [loggedExternalOK addObject:dir];
+        }
+
         for (NSString *n in names) {
-            if ([n hasPrefix:@"."]) continue;
-            [out addObject:[trash stringByAppendingPathComponent:n]];
+            if ([n hasPrefix:@"."]) continue;   // .DS_Store 等卷元数据
+            [out addObject:[dir stringByAppendingPathComponent:n]];
         }
-        return out;
     }
 
-    // 没有「完全磁盘访问权限」，直接列目录会被拒。
+    if (mainReadable) {
+        self.trashCountExact = YES;
+        return out.array;
+    }
+
+    // 主盘没有「完全磁盘访问权限」，直接列目录会被拒。
     // 退一步用事件流里见过的路径，剔除已经不存在的。
-    // 注意：不走 AppleScript 问 Finder —— 那会触发「想访问其他 App 的数据」授权弹窗，
+    // 注意：不走 AppleScript 问 Finder 枚举 —— 那会触发「想访问其他 App 的数据」授权弹窗，
     // 而 ad-hoc 签名每次重建都变，系统记不住授权，等于每次启动都弹一次。
     // 这份清单只覆盖「本应用见过的」，不是真实总数。
-    if (lastState != 0) {
-        DiagLog(@"枚举 ~/.Trash 失败：%@ %ld（%@）",
-                error.domain ?: @"?", (long)error.code,
-                error.localizedDescription ?: @"无描述");
-        lastState = 0;
-    }
     self.trashCountExact = NO;
-    NSMutableArray *out = [NSMutableArray array];
     for (NSString *p in [self.trashItems copy]) {
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) [out addObject:p];
+        if ([fm fileExistsAtPath:p]) [out addObject:p];
         else [self.trashItems removeObject:p];
     }
-    return out;
+    return out.array;
 }
 
 - (void)refreshTrashState {
     NSArray *items = [self trashContents];
     NSInteger count = (NSInteger)items.count;
     unsigned long long size = [self totalSizeOf:items];
+
+    // 外置卷挂载/卸载、或卷上首次产生 .Trashes/<uid> 后，可监听目录集合会变；
+    // 与当前 FSEvents 流不一致就重建（实现见 AppController+TrashWatch.m）。
+    NSArray<NSString *> *roots = ACExistingTrashDirectories();
+    if (![roots isEqualToArray:self.trashWatchPaths]) {
+        [self rebuildTrashStream];
+    }
     NSInteger previousCount = self.lastKnownCount;
     BOOL changed = (count != previousCount) || (size != self.lastKnownSize);
     self.lastKnownCount = count;

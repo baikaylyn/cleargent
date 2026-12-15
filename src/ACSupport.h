@@ -29,3 +29,11 @@ NSString *PendingPath(void);
 
 /// 用户点了「重启并重试」——重启后接着清空废纸篓
 NSString *RetryEmptyPath(void);
+
+/// 当前用户全部废纸篓目录（候选，不保证存在/可枚举）：
+/// 主盘 ~/.Trash + 除主盘外每个已挂载卷的 .Trashes/<uid>（网络卷常见 .Trash/<uid> 也一并计入）。
+/// Finder Dock 废纸篓本身就是这些目录的聚合视图。
+NSArray<NSString *> *ACUserTrashDirectories(void);
+
+/// 上者中实际存在且是目录的子集，用于 FSEvents 监听。
+NSArray<NSString *> *ACExistingTrashDirectories(void);

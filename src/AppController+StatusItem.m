@@ -152,7 +152,8 @@
     trash.enabled = YES;
     trash.onActivate = ^{
         [weakSelf closeMenuPanel];
-        [weakSelf emptyTrash:nil];
+        // 与废纸篓悬浮窗一致：先弹二次确认，避免误点菜单行直接清空
+        [weakSelf requestEmptyTrashWithConfirm:nil];
     };
     [root addSubview:trash];
     y += rowH;
@@ -341,8 +342,10 @@
     unsigned long long safeBytes = 0;
     unsigned long long totalBytes = 0;
     NSInteger safeCount = 0;
+    NSInteger listedCount = 0;
     for (NSDictionary *it in self.junkState[@"items"]) {
         if (![it isKindOfClass:[NSDictionary class]]) continue;
+        listedCount++;
         totalBytes += [it[@"sizeBytes"] unsignedLongLongValue];
         if ([it[@"defaultSelect"] boolValue] && ![it[@"running"] boolValue]) {
             safeBytes += [it[@"sizeBytes"] unsignedLongLongValue];
@@ -353,9 +356,12 @@
         [self setCleanHeaderText:[NSString stringWithFormat:@"可清理 %@ · %ld 项",
                                   HumanSize(safeBytes), (long)safeCount]];
     } else if (totalBytes) {
-        // 面板宽度固定，文案要能一行放下；超长由 ACMenuHeaderView 用省略号收尾
+        // 没有默认勾选的安全项：大头通常是「谨慎项」（日志/依赖缓存/PWA 离线数据）、
+        // 小到没达勾选门槛的项，或少数运行中 App 的缓存。旧文案一律谎称
+        // 「被运行中的应用占用」，实测 running 全为 false 时也这么显示，误导用户。
+        // 面板宽度固定，文案要能一行放下；超长由 ACMenuHeaderView 用省略号收尾。
         [self setCleanHeaderText:[NSString stringWithFormat:
-            @"有 %@ 缓存被运行中的应用占用", HumanSize(totalBytes)]];
+            @"%ld 项需手动确认 · %@", (long)listedCount, HumanSize(totalBytes)]];
     } else {
         [self setCleanHeaderText:@"缓存都很干净"];
     }
@@ -395,7 +401,7 @@
     [self updateTrendItem];
 
     // 菜单栏始终显示一个体积：优先「可清理」；没有可清理项时退回缓存总量，
-    // 并用灰色表示这些缓存属于运行中的应用、当前不能一键清理。
+    // 并用灰色表示这些是需手动确认的谨慎项/小项，当前不能一键清理。
     unsigned long long shown = safeCount ? safeBytes : totalBytes;
     if (!shown) {
         // 扫描/刷新期间 junkState 会短暂归零，此时把菜单栏文字抹掉，
@@ -410,7 +416,7 @@
         }
         return;
     }
-    // 可清理用 labelColor；运行中缓存用浅灰，避免在深色菜单栏上看不清
+    // 可清理用 labelColor；仅谨慎项时用浅灰，避免在深色菜单栏上看不清
     NSColor *color = safeCount ? [NSColor labelColor]
         : [NSColor colorWithName:nil dynamicProvider:^NSColor *(NSAppearance *appearance) {
             NSAppearanceName name = [appearance bestMatchFromAppearancesWithNames:
