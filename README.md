@@ -49,7 +49,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 下载
 
-到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.5.1.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.0.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 ## 系统要求
 
