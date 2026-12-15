@@ -14,6 +14,7 @@
 @property (nonatomic, copy) NSString *detail;      // 右侧小字，可为 nil
 @property (nonatomic, assign) BOOL enabled;
 @property (nonatomic, assign) BOOL destructive;    // 退出这种：悬停时走橙红
+@property (nonatomic, assign) BOOL accentDot;      // 右侧红点：有新版本等待更新
 @property (nonatomic, copy) void (^onActivate)(void);
 /// 测试专用：强制进入悬停态，供离屏渲染金标
 - (void)setHoveredForTest:(BOOL)hovered;

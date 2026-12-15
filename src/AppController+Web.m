@@ -109,7 +109,9 @@
         [self startScan:ident mode:payload[@"mode"] ?: self.mode quick:quick];
         self.quietScan = wasQuiet;
     } else if ([path isEqualToString:@"/api/trash"]) {
-        [self handleTrash:payload[@"paths"] ident:ident];
+        [self handleTrash:payload[@"paths"]
+           allowProtected:[payload[@"ackProtected"] boolValue]
+                    ident:ident];
     } else if ([path isEqualToString:@"/api/uninstall"]) {
         [self handleUninstall:payload ident:ident];
     } else if ([path isEqualToString:@"/api/appicon"]) {

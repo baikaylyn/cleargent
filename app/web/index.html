@@ -4,7 +4,16 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>ClearGent</title>
-<link rel="stylesheet" href="style.css">
+<script>
+// 外观主题要在首帧前生效，避免先闪一下玻璃再切到纯黑/纯白
+try {
+  var t = localStorage.getItem("cleargent.theme.v1") || "black";
+  if (t === "black" || t === "light" || t === "glass" || t === "apple") document.documentElement.dataset.theme = t;
+} catch (e) { document.documentElement.dataset.theme = "black"; }
+</script>
+<link rel="stylesheet" href="style.css?v=1.6.2.27">
+<link rel="stylesheet" href="home-fx.css?v=1.6.2.27">
+<link rel="stylesheet" href="dist-fx.css?v=1.6.2.27">
 </head>
 <body>
 <div class="app">
@@ -25,7 +34,8 @@
     </div>
 
     <div class="mode-tabs" id="mode-tabs">
-      <button data-mode="home" class="on">主页</button>
+      <button data-mode="home" class="on mode-home"><span class="mode-home-ico">⌂</span>主页</button>
+      <span class="mode-sep" aria-hidden="true"></span>
       <button data-mode="orphan">残留</button>
       <button data-mode="junk">缓存</button>
       <button data-mode="uninstall">卸载</button>
@@ -67,28 +77,28 @@
       </div>
       <div class="group">
         <div class="group-title">工具</div>
-        <div class="tool-card" id="trash-card">
+        <div class="tool-card" id="trash-card" data-tone="caution">
           <div class="tool-main">
             <div class="tool-name">废纸篓</div>
             <div class="tool-sub" id="trash-sub">读取中…</div>
           </div>
           <button class="mini" id="empty-trash">清空</button>
         </div>
-        <div class="tool-card" id="whitelist-card">
+        <div class="tool-card" id="whitelist-card" data-tone="safe">
           <div class="tool-main">
             <div class="tool-name">白名单</div>
             <div class="tool-sub" id="wl-sub">0 项</div>
           </div>
           <button class="mini" id="open-whitelist">管理</button>
         </div>
-        <div class="tool-card" id="recent-card" hidden>
+        <div class="tool-card" id="recent-card" data-tone="protected" hidden>
           <div class="tool-main">
             <div class="tool-name">最近使用的项目</div>
             <div class="tool-sub" id="recent-sub">应用 / 文稿 / 服务器</div>
           </div>
           <button class="mini" id="clear-recent">清空</button>
         </div>
-        <div class="tool-card" id="history-card">
+        <div class="tool-card" id="history-card" data-tone="accent">
           <div class="tool-main">
             <div class="tool-name">清理记录</div>
             <div class="tool-sub">可撤销最近一次清理</div>
@@ -117,6 +127,7 @@
           </div>
         </div>
         <div class="home-cards" id="home-cards"></div>
+        <div id="home-fx" class="hfx"></div>
       </div>
       <div class="scanflow" id="scanflow"></div>
       <div class="map-head" id="map-head" style="display:none">
@@ -171,7 +182,9 @@
     </div>
   </div>
 </div>
-<script src="bridge.js"></script>
-<script src="app.js"></script>
+<script src="bridge.js?v=1.6.2.27"></script>
+<script src="home-fx.js?v=1.6.2.27"></script>
+<script src="dist-fx.js?v=1.6.2.27"></script>
+<script src="app.js?v=1.6.2.27"></script>
 </body>
 </html>

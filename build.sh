@@ -76,6 +76,8 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$DIR/build/ClearGent" "$APP/Contents/MacOS/ClearGent"
 cp "$DIR/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R "$DIR/app" "$APP/Contents/Resources/app"
+cp "$DIR/src/update-install.sh" "$APP/Contents/Resources/update-install.sh"
+chmod 755 "$APP/Contents/Resources/update-install.sh"
 cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 

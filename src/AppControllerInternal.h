@@ -21,7 +21,9 @@
 /// 手型动作：在 Finder 里显示、把路径送进废纸篓
 @interface AppController (Actions)
 - (void)handleReveal:(NSString *)path ident:(NSNumber *)ident;
-- (void)handleTrash:(NSArray *)paths ident:(NSNumber *)ident;
+- (void)handleTrash:(NSArray *)paths
+     allowProtected:(BOOL)allowProtected
+              ident:(NSNumber *)ident;
 @end
 
 /// 扫描编排（实现见 AppController+Scan.m）
@@ -68,6 +70,9 @@
 - (BOOL)waitUntilAppExits:(NSString *)bundleId timeout:(NSTimeInterval)seconds;
 - (void)setCleanHeaderText:(NSString *)text;
 - (void)openTrash:(id)sender;
+- (void)scheduleAutomaticUpdateCheck;
+- (void)refreshUpdateRow;
+- (void)silentlyCheckForUpdatesIfStale;
 - (void)checkForUpdates:(id)sender;
 - (void)focusUninstallForAppAtPath:(NSString *)path;
 - (BOOL)isAllowedPath:(NSString *)path;

@@ -117,6 +117,7 @@
         [weakSelf checkForUpdates:nil];
     };
     [root addSubview:update];
+    self.updateRow = update;
     y += rowH;
 
     ACMenuRowView *open = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];
@@ -194,6 +195,8 @@
 
     [self updateStatusItem];            // 弹之前先把数字刷新一遍
     [self updateTrendItem];
+    [self refreshUpdateRow];
+    [self silentlyCheckForUpdatesIfStale];
 
     // 面板要成为 key window 才能吃到 Esc 和「点外部」的对焦事件，
     // 这需要 App 是活动状态；本 App 是 LSUIElement，激活不会抢走菜单栏。

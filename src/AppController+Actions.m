@@ -193,13 +193,55 @@
 - (BOOL)isAllowedPath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
     NSString *real = [path stringByResolvingSymlinksInPath];
-    NSString *base = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
+    NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
+    NSString *base = [[home stringByAppendingPathComponent:@"Library"]
                       stringByResolvingSymlinksInPath];
     if ([real hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
 
-    // 大文件：$HOME 下的普通文件（隐藏目录一律不碰：.ssh / .gnupg / .git 都在里面）。
+    // 缓存扫描器（junk.py HOME_HIDDEN_CACHES）会列出主目录下的隐藏缓存目录，
+    // 例如 ~/.npm/_cacache、~/.cache/babeldoc；下面的通用 home 规则出于保护
+    // .ssh/.gnupg 的目的拒绝所有隐藏目录，因此这里按「已知缓存根」精确开口子。
+    // 只认明确的缓存目录本身及其内部路径，不放开整个隐藏目录树。
+    NSArray<NSString *> *knownHiddenCaches = @[
+        @".unicom_monitor/trash",
+        @".npm/_cacache",
+        @".gradle/caches",
+        @".cache/babeldoc",
+        @".cache/huggingface",
+    ];
+    for (NSString *rel in knownHiddenCaches) {
+        NSString *root = [[home stringByAppendingPathComponent:rel]
+                          stringByResolvingSymlinksInPath];
+        if ([real isEqualToString:root] ||
+            [real hasPrefix:[root stringByAppendingString:@"/"]]) {
+            return YES;
+        }
+    }
+
+    // 临时目录扫描器（junk.py _scan_tmp）只列 $TMPDIR 下直接子级、
+    // 且命中安装包前缀、超过 1 天的目录（pip-unpack-* / com.microsoft.* 等）。
+    // $TMPDIR 实际在 /private/var/folders/...，位于 home 之外，单独按同样口径放行。
+    NSString *tmpEnv = [NSProcessInfo processInfo].environment[@"TMPDIR"];
+    if (tmpEnv.length == 0) tmpEnv = @"/tmp";
+    NSString *realTmp = [tmpEnv stringByResolvingSymlinksInPath];
+    NSString *tmpPrefix = [realTmp stringByAppendingString:@"/"];
+    if ([real hasPrefix:tmpPrefix]) {
+        NSString *rest = [real substringFromIndex:tmpPrefix.length];
+        if (rest.length > 0 && ![rest containsString:@"/"]) {
+            static NSArray<NSString *> *tmpPrefixes;
+            static dispatch_once_t onceToken;
+            dispatch_once(&onceToken, ^{
+                tmpPrefixes = @[@"pip-unpack-", @"pip-build-",
+                                @"pip-install-", @"com.microsoft."];
+            });
+            for (NSString *p in tmpPrefixes) {
+                if ([rest hasPrefix:p]) return YES;
+            }
+        }
+    }
+
+    // 大文件：$HOME 下的普通文件（其余隐藏目录一律不碰：.ssh / .gnupg / .git 都在里面）。
     // 只放行「文件」，不放行目录 —— 大文件列表里不会有目录，避免有人构造请求整目录删。
-    NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
     NSString *homePrefix = [home stringByAppendingString:@"/"];
     if ([real hasPrefix:homePrefix]) {
         NSString *rel = [real substringFromIndex:homePrefix.length];
@@ -234,10 +276,42 @@
     return YES;
 }
 
-- (void)handleTrash:(NSArray *)paths ident:(NSNumber *)ident {
+- (void)handleTrash:(NSArray *)paths
+     allowProtected:(BOOL)allowProtected
+              ident:(NSNumber *)ident {
     if (![paths isKindOfClass:[NSArray class]] || paths.count == 0) {
         [self reply:ident payload:@{@"ok": @NO, @"error": @"没有选中项"}];
         return;
+    }
+
+    // 「建议保留」项（游戏存档/用户档案等）默认锁定，前端必须在用户显式解锁后
+    // 带 ackProtected 才放行；原生侧再拦一道，避免被构造请求直接删除。
+    NSMutableSet<NSString *> *protectedPaths = [NSMutableSet set];
+    for (NSDictionary *it in self.state[@"items"]) {
+        if ([it isKindOfClass:[NSDictionary class]] &&
+            [it[@"risk"] isEqualToString:@"protected"] &&
+            [it[@"path"] isKindOfClass:[NSString class]]) {
+            [protectedPaths addObject:it[@"path"]];
+        }
+    }
+    if (!allowProtected) {
+        for (id p in paths) {
+            if ([p isKindOfClass:[NSString class]] && [protectedPaths containsObject:p]) {
+                DiagLog(@"拒绝删除受保护项（未解锁）：%@", p);
+                [self reply:ident payload:@{
+                    @"ok": @NO,
+                    @"error": @"其中包含默认锁定的「建议保留」项，请先在界面解锁后再删除。",
+                }];
+                return;
+            }
+        }
+    } else {
+        for (id p in paths) {
+            if ([p isKindOfClass:[NSString class]] && [protectedPaths containsObject:p]) {
+                NotifyLog(@"用户已解锁并删除建议保留项：%@", p);
+                DiagLog(@"用户确认解锁后删除 protected 项：%@", p);
+            }
+        }
     }
 
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{

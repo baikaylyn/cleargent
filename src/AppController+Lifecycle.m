@@ -116,6 +116,7 @@
     [self loadTrashHistory];
     [self setupStatusItem];
     [self startMenuRefreshTimer];
+    [self scheduleAutomaticUpdateCheck];
     [self startTrashSweep];
     [self refreshTrashState];
 

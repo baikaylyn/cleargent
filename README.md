@@ -45,11 +45,11 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 
-> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.6.1（build 15）。
+> 上图为实机窗口截图（只截取应用窗口，不含桌面；路径中的用户名已隐去）。当前版本 1.6.2（build 16）。
 
 ## 下载
 
-到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.1.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.2.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 ## 系统要求
 
@@ -71,8 +71,8 @@ cd cleargent
 ## 安全与隐私
 
 - 扫描阶段**只读**，不修改任何文件。
-- 删除目标仅限 `~/Library`（残留）与 `/Applications`（卸载），且必须经过用户勾选确认。
-- 不联网，不上传扫描结果。
+- 删除必须经过用户勾选/确认；原生路径护栏只放行缓存、残留、临时安装包残渣与 `/Applications` 中的应用包，`.ssh`、钥匙串、下载目录等敏感位置不在删除范围内。
+- 扫描结果只保存在本机，不上传。网络仅用于检查和下载新版本：默认每天最多静默请求一次 Release 信息，也可从菜单栏手动检查；更新安装包下载后会校验版本与签名。
 - 首次扫描受 TCC 保护的目录时，系统可能要求「完全磁盘访问权限」；不授权也能用，但废纸篓统计会显示为“约 N 项”。
 
 ## 已知限制

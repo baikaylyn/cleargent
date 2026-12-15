@@ -34,6 +34,12 @@
 @property (nonatomic, strong) NSTimer *pollTimer;
 @property (nonatomic, strong) NSTimer *pendingTimer;
 @property (nonatomic, strong) NSTimer *menuRefreshTimer;   // 菜单栏缓存总量的定时刷新
+@property (nonatomic, strong) NSTimer *updateCheckTimer;   // 常驻期间低频检查更新
+@property (nonatomic, strong) NSDictionary *latestRelease; // 已确认比当前新的 Release（tag/安装包地址）
+@property (nonatomic, assign) BOOL updateCheckInFlight;
+@property (nonatomic, strong) NSURLSessionDownloadTask *updateDownloadTask;
+@property (nonatomic, strong) NSAlert *updateProgressAlert;
+@property (nonatomic, strong) NSProgressIndicator *updateProgressBar;
 @property (nonatomic, copy) NSString *statePath;
 @property (nonatomic, copy) NSString *webDir;
 @property (nonatomic, copy) NSString *scanScript;
@@ -56,6 +62,7 @@
 // 自绘下拉面板：原生 NSMenu 必然是半透明材质，只有自己画才能不透
 @property (nonatomic, strong) NSPanel *menuPanel;
 @property (nonatomic, strong) id cleanRow;                // ACMenuRowView（一键清理那行）
+@property (nonatomic, strong) id updateRow;               // ACMenuRowView（检查更新/发现新版本）
 @property (nonatomic, assign) BOOL menuPanelOpen;
 @property (nonatomic, strong) id panelGlobalMonitor;      // 点别的 App 时收起
 @property (nonatomic, strong) id panelLocalMonitor;       // Esc / 点自家窗口时收起

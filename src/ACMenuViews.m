@@ -146,6 +146,14 @@ static NSColor *ACAccentOrange(void) {
                                              NSMidY(b) - ds.height / 2)
                   withAttributes:dAttrs];
     }
+
+    if (self.accentDot && self.enabled) {
+        const CGFloat r = 3.5;
+        NSRect dot = NSMakeRect(NSMaxX(b) - 15 - r * 2,
+                                NSMidY(b) - r, r * 2, r * 2);
+        [[NSColor systemOrangeColor] setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dot] fill];
+    }
 }
 
 @end

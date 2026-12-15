@@ -1,6 +1,8 @@
 const RISK_LABEL = { safe: "安全", caution: "确认", protected: "保留" };
 const RISK_FULL = { safe: "可安全清理", caution: "需确认", protected: "建议保留" };
 const RISK_COLOR = { safe: "var(--safe)", caution: "var(--caution)", protected: "var(--protected)" };
+// 勾选框里的小锁（monochrome SVG，跟随 protected 颜色）
+const LOCK_SVG = `<svg viewBox="0 0 16 16" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5V5H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-.5V3.5A2.5 2.5 0 0 0 8 1Zm1.5 4h-3V3.5a1.5 1.5 0 1 1 3 0V5Z"/></svg>`;
 // 树图的颜色编码按「分组维度」走：按位置看就用位置色，按风险/不分组才用风险色。
 // 早期用风险色铺满整屏——一水儿棕红像警报，而且两个大块没有任何区分度，已废弃。
 const MAP_HEX = {
@@ -37,6 +39,12 @@ function tileFill(hex) {
 }
 
 const CONF_LABEL = { high: "高", medium: "中", low: "低" };
+const MODE_ORDER = ["orphan", "junk", "uninstall", "usage", "large"];
+
+function clampUnit(n) {
+  n = Number(n) || 0;
+  return Math.max(0, Math.min(1, n));
+}
 
 const el = (id) => document.getElementById(id);
 
@@ -50,6 +58,8 @@ const state = {
   locFilter: null,
   query: "",
   selection: new Set(),
+  // 「建议保留」项只在本次运行内解锁，不持久化；重扫/重启后重新上锁。
+  unlocked: new Set(),
   inspecting: null,
   autoInspected: false,
   pending: null,
@@ -63,6 +73,7 @@ const state = {
   // 新增：视图与扫描过程
   view: "list",          // list | map
   mapGroup: "location",  // location | risk | flat
+  mapFx: (window.HomeFx && window.HomeFx.getFx()) || "matrix", // radar | feed | orbit | pixel | matrix
   recent: [],            // 扫描过程中新发现的条目
   elapsed: 0,
   flowSig: "",           // 扫描流面板的缓存签名，避免每次轮询重建 DOM
@@ -253,7 +264,8 @@ function renderFilters() {
   ).join("");
 
   el("risk-filters").innerHTML = risks.map((r) => `
-    <div class="filter ${state.riskFilter === r.key ? "on" : ""}" data-risk="${r.key ?? ""}">
+    <div class="filter ${state.riskFilter === r.key ? "on" : ""}" data-risk="${r.key ?? ""}"
+         style="--fc:${r.key ? RISK_COLOR[r.key] : "var(--accent)"}">
       <span class="dot" style="background:${r.color}"></span>
       <span class="label">${r.label}</span>
       <span class="count">${r.count}</span>
@@ -267,11 +279,12 @@ function renderFilters() {
   const entries = Object.entries(locs).sort((a, b) => b[1].count - a[1].count);
 
   el("loc-filters").innerHTML = [
-    `<div class="filter ${state.locFilter === null ? "on" : ""}" data-loc="">
+    `<div class="filter ${state.locFilter === null ? "on" : ""}" data-loc="" style="--fc:var(--accent)">
        <span class="label">全部位置</span><span class="count">${state.items.length}</span>
      </div>`,
     ...entries.map(([key, v]) => `
-      <div class="filter ${state.locFilter === key ? "on" : ""}" data-loc="${key}">
+      <div class="filter ${state.locFilter === key ? "on" : ""}" data-loc="${key}"
+           style="--fc:${MAP_HEX[key] || MAP_HEX.other}">
         <span class="dot" style="background:${MAP_HEX[key] || MAP_HEX.other}"></span>
         <span class="label">${esc(v.short)}</span><span class="count">${v.count}</span>
       </div>`),
@@ -360,7 +373,8 @@ function renderList() {
 
   list.innerHTML = rows.map((it) => {
     const checked = state.selection.has(it.path);
-    const locked = it.risk === "protected";
+    const locked = isLocked(it);
+    const unlockedProtected = it.risk === "protected" && !locked;
     const sel = state.inspecting === it.path;
     const sub = [it.kind];
     if (it.appName && it.appName !== it.name) sub.push(it.appName);
@@ -369,7 +383,9 @@ function renderList() {
     const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
     return `
       <div class="row ${sel ? "sel" : ""}" data-path="${esc(it.path)}">
-        <div class="check ${checked ? "on" : ""} ${locked ? "locked" : ""}" data-check="${esc(it.path)}"></div>
+        <div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
+             data-check="${esc(it.path)}"
+             title="${locked ? "建议保留项，点击解锁后可选择" : ""}">${locked ? LOCK_SVG : ""}</div>
         <div class="row-main">
           <div class="row-name">${esc(it.name)}</div>
         </div>
@@ -533,6 +549,7 @@ function renderMap() {
   const items = filtered();
   const total = items.reduce((s, i) => s + Math.max(displaySize(i), 0), 0);
   if (!items.length || total <= 0) {
+    if (window.DistFx) window.DistFx.deactivate(box);
     box.innerHTML = `<div class="map-empty">${
       state.running ? "扫描中，分布图会在结果出来后显示" : "当前没有可显示的条目"
     }</div>`;
@@ -611,6 +628,43 @@ function renderMap() {
   }
   display.sort((a, b) => b.v - a.v);
 
+  if (state.mapFx !== "pixel" && window.DistFx) {
+    mapCells = new Map();
+    const itemByPath = new Map(display.map((d) => [d.it.path, d.it]));
+    window.DistFx.render(box, {
+      fx: state.mapFx,
+      total,
+      display,
+      groups: gList.map((g) => ({
+        ...g,
+        label: mapGroupLabel(g.key),
+        color: groupColor(g.key),
+      })),
+      groupBy: state.mapGroup,
+      groupByLabel: state.mapGroup === "risk" ? "按风险" : (state.mapGroup === "flat" ? "不分组" : "按位置"),
+      scanning: !!state.running || !!state.batchActive,
+      selected: state.selection,
+      unlocked: state.unlocked,
+      formatSize,
+      riskLabel,
+      groupLabel: mapGroupLabel,
+      groupColor,
+      groupKey: mapGroupKey,
+      itemColor: (it) => cellHex(it),
+      isLocked,
+      getItem: (path) => itemByPath.get(path) || state.items.find((i) => i.path === path),
+      actions: {
+        onActivate: activateMapItem,
+        onGroup: filterMapGroup,
+        onTipShow: showMapTip,
+        onTipMove: moveMapTip,
+        onTipHide: hideMapTip,
+      },
+    });
+    return;
+  }
+
+  if (window.DistFx) window.DistFx.deactivate(box);
   const frag = document.createDocumentFragment();
   const live = new Set();
 
@@ -642,7 +696,7 @@ function renderMap() {
     const hex = cellHex(it);
 
     node.className = `tm-cell ${span} ${it.risk}` +
-      (it.risk === "protected" && !it.grouped ? " locked" : "") +
+      (isLocked(it) && !it.grouped ? " locked" : "") +
       (it.grouped ? " grouped" : "") +
       (state.selection.has(it.path) ? " sel" : "");
     node.style.background = tileFill(hex);
@@ -650,8 +704,9 @@ function renderMap() {
 
     const pct = total > 0 ? Math.round((d.v / total) * 100) : 0;
     const showName = big || mid || span === "g2x1";
+    const showGroup = showName;
     node.innerHTML =
-      `<span class="tm-gchip" style="color:${hex}">${esc(mapGroupLabel(d.group))}</span>` +
+      (showGroup ? `<span class="tm-gchip" style="color:${hex}">${esc(mapGroupLabel(d.group))}</span>` : "") +
       (showName ? `<span class="tm-name">${esc(it.name)}</span>` : "") +
       `<span class="tm-size">${formatSize(d.v)}</span>` +
       (big && it.kind ? `<span class="tm-kind">${esc(it.kind)}</span>` : "") +
@@ -682,7 +737,8 @@ function showMapTip(it, e) {
     mapTip.className = "tm-tip";
     document.body.appendChild(mapTip);
   }
-  const locked = it.risk === "protected";
+  const locked = isLocked(it);
+  const unlockedProtected = it.risk === "protected" && !locked;
   // 归堆块不是真实条目：把里面的成员名列出来，而不是给一个假路径
   const body = it.grouped
     ? `<div style="margin-top:4px;line-height:1.6">${
@@ -692,7 +748,7 @@ function showMapTip(it, e) {
     : `<div class="p">${esc(it.path)}</div>
        <div style="margin-top:3px">${esc(it.kind || "")}${
          it.sizeApprox ? " · 体积为估算" : ""
-       }${locked ? " · 已锁定，不可清理" : ""}</div>`;
+       }${locked ? " · 已锁定，点开可解锁" : (unlockedProtected ? " · 本次已解锁" : "")}</div>`;
   const foot = it.grouped
     ? `<div style="margin-top:5px;color:var(--text-3);font-size:10px">小项合并显示，单独一项请到列表视图查看</div>`
     : `<div style="margin-top:4px;color:var(--text-3);font-size:10px">
@@ -728,8 +784,10 @@ function bindRowClicks(list) {
   list.querySelectorAll(".row").forEach((row) => {
     row.onclick = (e) => {
       const path = row.dataset.path;
-      if (e.target.dataset.check !== undefined) {
-        toggleSelect(path);
+      // 锁图标是勾选框内的 SVG 子节点，不能只判断 e.target 自身的 dataset
+      const checkEl = e.target.closest ? e.target.closest("[data-check]") : null;
+      if (checkEl) {
+        toggleSelect(checkEl.dataset.check || path);
         return;
       }
       state.inspecting = state.inspecting === path ? null : path;
@@ -755,7 +813,9 @@ function renderDetail() {
   box.classList.remove("tall");
 
   box.classList.add("on");
-  const locked = it.risk === "protected";
+  const protectedItem = it.risk === "protected";
+  const locked = isLocked(it);
+  const unlockedProtected = protectedItem && !locked;
   const confWarn = it.confidence === "low" && !isJunk();
   const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
 
@@ -794,8 +854,16 @@ function renderDetail() {
     <div class="detail-actions">
       <button id="reveal-btn">在 Finder 中显示</button>
       ${isUsage() ? "" : '<button class="ghost" id="whitelist-one">加入白名单</button>'}
-      <button class="danger" id="trash-one" ${locked ? "disabled" : ""}>移到废纸篓</button>
-      ${locked ? '<span class="hint">该目录含存档或游戏数据，已锁定保护</span>' : ""}
+      ${locked ? `
+        <button class="danger" id="unlock-one">解锁后可删除</button>
+        <span class="hint">默认锁定：${esc(it.kind || "建议保留")}；解锁并确认风险后可移到废纸篓</span>
+      ` : `
+        <button class="danger" id="trash-one">移到废纸篓</button>
+        ${unlockedProtected ? `
+          <button class="ghost" id="relock-one">恢复锁定</button>
+          <span class="hint unlocked-hint">已解锁：删除进入废纸篓可恢复，存档类数据建议先备份</span>
+        ` : ""}
+      `}
       <div class="spacer"></div>
       <button class="ghost" id="close-detail">收起</button>
     </div>`;
@@ -804,6 +872,18 @@ function renderDetail() {
   el("close-detail").onclick = () => { state.inspecting = null; render(); };
   const white = el("whitelist-one");
   if (white) white.onclick = () => addWhitelist(it.path);
+  const unlockBtn = el("unlock-one");
+  if (unlockBtn) {
+    unlockBtn.onclick = async () => { await requestUnlock([it.path]); };
+  }
+  const relockBtn = el("relock-one");
+  if (relockBtn) {
+    relockBtn.onclick = () => {
+      state.unlocked.delete(it.path);
+      state.selection.delete(it.path);
+      render();
+    };
+  }
   const one = el("trash-one");
   if (one && !locked) {
     one.onclick = () => trashPaths([it.path]);
@@ -1050,16 +1130,46 @@ function renderFooter() {
 }
 
 function renderHeader() {
-  el("status").textContent = state.status || "准备就绪";
+  const batchScanning = !!state.batchActive;
+  const scanLocked = batchScanning || !!state.running;
+  el("status").textContent = state.status || (batchScanning ? "正在依次扫描五个分区…" : "准备就绪");
+  el("status").classList.toggle("is-batch-scanning", scanLocked);
+  document.body.classList.toggle("is-batch-scanning", scanLocked);
+
   // 主页没有列表/分布、没有筛选，顶栏相关控件一律收起
   const hideChrome = isHome();
   el("view-tabs").style.display = hideChrome ? "none" : "";
   el("search").style.display = hideChrome ? "none" : "";
   el("scope").hidden = hideChrome || !isLarge();
   el("rescan").style.display = hideChrome ? "none" : "";
+
+  const activeCard = (state.cards || []).find((c) => c && c.running);
+  const activeMode = activeCard?.mode || (state.running ? state.mode : null);
+  const tabs = el("mode-tabs");
+  tabs.classList.toggle("is-locked", scanLocked);
+  document.querySelectorAll("#mode-tabs button").forEach((b) => {
+    const locked = scanLocked && b.dataset.mode !== "home";
+    b.classList.toggle("is-locked", locked);
+    b.classList.toggle("scan-active", !!activeMode && b.dataset.mode === activeMode);
+    if (locked) {
+      b.setAttribute("aria-disabled", "true");
+      b.disabled = true;
+      b.title = batchScanning ? "全部重扫进行中，完成后可切换分区" : "当前分区扫描中，完成后可切换";
+    } else {
+      b.removeAttribute("aria-disabled");
+      b.disabled = false;
+      b.removeAttribute("title");
+    }
+  });
+
   const bar = el("progress");
-  bar.classList.toggle("on", state.running);
-  bar.querySelector("i").style.width = `${Math.round(state.progress * 100)}%`;
+  bar.classList.toggle("on", state.running || batchScanning);
+  bar.classList.toggle("is-batch", batchScanning);
+  const headerPct = activeCard
+    ? Math.round(((MODE_ORDER.indexOf(activeCard.mode) < 0 ? 0 : MODE_ORDER.indexOf(activeCard.mode)) +
+        clampUnit(activeCard.progress)) / MODE_ORDER.length * 100)
+    : Math.round(state.progress * 100);
+  bar.querySelector("i").style.width = `${batchScanning ? Math.max(6, headerPct) : Math.round(state.progress * 100)}%`;
 
   const totalSize = state.items.reduce((s, i) => s + displaySize(i), 0);
   // 摘要做成「小标签 + 大数字」的统计块，而不是一行等字号文字
@@ -1136,9 +1246,10 @@ const HOME_ICON = {
   orphan: "⌫", junk: "◍", uninstall: "▣", usage: "◷", large: "◈",
 };
 
-function homeCard(c) {
+function homeCard(c, globalBusy) {
   const pct = Math.round((c.progress || 0) * 100);
   const now = c.running;
+  const actionsLocked = !!globalBusy || now;
   const sub = now
     ? `正在扫描 · ${pct}%`
     : (c.count
@@ -1150,7 +1261,7 @@ function homeCard(c) {
   // 卡片很窄，只留相对时间；「上次扫描」这个前缀放不下
   const when = now ? "" : (c.finishedAt ? timeAgo(c.finishedAt) : "还没扫过");
   return `
-    <div class="hcard" data-mode="${c.mode}">
+    <div class="hcard${actionsLocked ? " is-action-locked" : ""}" data-mode="${c.mode}">
       <div class="hcard-head">
         <span class="hcard-ico">${HOME_ICON[c.mode] || "•"}</span>
         <span class="hcard-title">${esc(c.title || "")}</span>
@@ -1162,8 +1273,10 @@ function homeCard(c) {
       <div class="hcard-foot">
         <span class="hcard-when">${esc(when)}</span>
         <span class="hcard-acts">
-          <button class="mini" data-open="${c.mode}">查看</button>
-          <button class="mini" data-redo="${c.mode}" ${now ? "disabled" : ""}>重扫</button>
+          <button class="mini" data-open="${c.mode}" ${actionsLocked ? "disabled" : ""}
+            title="${actionsLocked ? "扫描进行中，完成后可进入该分区" : "查看该分区"}">查看</button>
+          <button class="mini" data-redo="${c.mode}" ${actionsLocked ? "disabled" : ""}
+            title="${actionsLocked ? "扫描进行中，完成后可再次扫描" : "重新扫描该分区"}">重扫</button>
         </span>
       </div>
       <div class="hcard-bar${now ? " on" : ""}"><i style="width:${pct}%"></i></div>
@@ -1186,26 +1299,27 @@ function renderHome() {
   });
 
   const cards = Array.isArray(state.cards) ? state.cards : [];
+  const scanBusy = !!state.batchActive || !!state.running || cards.some((c) => c && c.running);
   const safeCount = state.safeCount || cards.reduce((s, c) => s + (c.safeCount || 0), 0);
   const safeBytes = state.safeBytes || cards.reduce((s, c) => s + (c.safeBytes || 0), 0);
 
   el("home-num").textContent = safeCount || 0;
   el("home-size").textContent = formatSize(safeBytes);
-  el("home-sub").textContent = state.batchActive
-    ? (state.status || "正在依次重扫五个页面…")
+  el("home-sub").textContent = scanBusy
+    ? (state.status || "正在扫描，请稍候…")
     : (safeCount
       ? "这些是五个页面里默认就敢清的部分，点进对应页面再确认"
       : "没有默认可清的内容；也可以逐页重扫看看新变化");
-  el("home-hint").textContent = state.batchActive
-    ? "重扫中 · 可以先去别的页面操作"
+  el("home-hint").textContent = scanBusy
+    ? "扫描中 · 五个分区入口暂时锁定，完成后自动恢复"
     : "依次扫完五页，约 1 分钟";
 
   const btn = el("scan-all");
-  btn.disabled = !!state.batchActive;
-  btn.textContent = state.batchActive ? "重扫中…" : "全部重扫";
+  btn.disabled = scanBusy;
+  btn.textContent = state.batchActive ? "重扫中…" : (scanBusy ? "扫描中…" : "全部重扫");
 
   el("home-cards").innerHTML = cards.length
-    ? cards.map(homeCard).join("")
+    ? cards.map((c) => homeCard(c, scanBusy)).join("")
     : `<div class="hcard-empty">还没有任何扫描结果，点「全部重扫」开始</div>`;
 
   el("home-cards").querySelectorAll("[data-open]").forEach((b) => {
@@ -1214,6 +1328,17 @@ function renderHome() {
   el("home-cards").querySelectorAll("[data-redo]").forEach((b) => {
     b.onclick = () => rescanQuiet(b.dataset.redo);
   });
+
+  if (window.HomeFx) {
+    window.HomeFx.update({
+      cards,
+      batch: !!state.batchActive,
+      running: !!state.running,
+      status: el("home-sub").textContent || state.status || "",
+      safeCount,
+      safeBytes,
+    });
+  }
 }
 
 // 只刷新某一页的数据，不把界面切到那一页
@@ -1234,6 +1359,14 @@ async function scanAll() {
   await pull();
 }
 
+function pulseMain() {
+  const m = document.querySelector("main");
+  if (!m) return;
+  m.classList.remove("is-swapping");
+  void m.offsetWidth;
+  m.classList.add("is-swapping");
+}
+
 function render() {
   // 模式是这个界面的"主题"：整窗强调色、极光、页签都跟着它走
   document.body.dataset.mode = state.mode;
@@ -1246,6 +1379,7 @@ function render() {
       h.classList.add("mode-flash");
       setTimeout(() => h.classList.remove("mode-flash"), 720);
     }
+    pulseMain();
   }
   lastModeForFx = state.mode;
 
@@ -1363,9 +1497,36 @@ function applyServiceFocus() {
   if (row) row.scrollIntoView({ block: "center" });
 }
 
+// 分布页非树图样式的统一点击入口：普通点击看详情，Cmd/Ctrl 点击走多选/解锁。
+function activateMapItem(it, metaKey) {
+  if (!it || it.grouped) return;
+  if (metaKey && !isUninstall()) {
+    toggleSelect(it.path);
+    return;
+  }
+  state.inspecting = state.inspecting === it.path ? null : it.path;
+  render();
+}
+
+// 雷达/摘要/轨道里的分组节点可直接联动左侧风险或位置筛选。
+function filterMapGroup(key) {
+  if (!key || key === "__all__" || key === "__others__") return;
+  if (state.mapGroup === "risk") {
+    state.riskFilter = state.riskFilter === key ? null : key;
+  } else if (state.mapGroup === "location") {
+    state.locFilter = state.locFilter === key ? null : key;
+  } else {
+    return;
+  }
+  render();
+}
+
 // 列表 / 分布两种视图共用同一份筛选结果，切换只改可见性
+let lastViewForSwap = null;
 function applyView() {
   const isMap = state.view === "map";
+  if (lastViewForSwap !== null && lastViewForSwap !== state.view) pulseMain();
+  lastViewForSwap = state.view;
   const scope = el("scope");
   if (scope) {
     scope.hidden = !isLarge();
@@ -1380,7 +1541,6 @@ function applyView() {
   document.querySelectorAll("#map-group button").forEach((b) => {
     b.classList.toggle("on", b.dataset.group === state.mapGroup);
   });
-
   el("list-head").style.display = isMap ? "none" : "";
   el("map-head").style.display = isMap ? "" : "none";
   el("map").style.display = isMap ? "" : "none";
@@ -1390,6 +1550,7 @@ function applyView() {
     renderMap();
   } else {
     hideMapTip();
+    if (window.DistFx) window.DistFx.deactivate(el("map"));
     el("map").innerHTML = "";
     mapCells = new Map();
   }
@@ -1397,9 +1558,46 @@ function applyView() {
 
 /* ---------------- 交互 ---------------- */
 
-function toggleSelect(path) {
+// 「建议保留」默认上锁；用户当次显式解锁后才允许勾选/删除（不持久化）。
+function isLocked(it) {
+  return !!it && it.risk === "protected" && !state.unlocked.has(it.path);
+}
+
+async function requestUnlock(paths) {
+  const lockedItems = state.items.filter((i) => paths.includes(i.path) && isLocked(i));
+  if (!lockedItems.length) return true;
+
+  const saves = lockedItems.some((i) =>
+    /存档|档案|save|profile|game-slot/i.test(`${i.kind || ""} ${i.name || ""}`));
+  const preview = lockedItems.slice(0, 3).map((i) => `· ${esc(i.name)}`).join("<br>");
+  const more = lockedItems.length > 3 ? `<br>· 等共 ${lockedItems.length} 项` : "";
+
+  const ok = await askConfirm({
+    title: `解锁 ${lockedItems.length} 个建议保留项？`,
+    body: `${preview}${more}<br><br>` +
+      (saves
+        ? `<b style="color:var(--protected)">这些可能是游戏存档或用户档案，删除后游戏进度或配置可能丢失。</b><br>`
+        : `这些是默认建议保留的数据（如着色器缓存），删除后可能需要重新生成。<br>`) +
+      `清理时只会移到废纸篓、可恢复，但仍建议先确认已有备份。<br>` +
+      `<span style="color:var(--text-3)">解锁仅本次运行有效，重新扫描或重启后会再次锁定。</span>`,
+    okLabel: "解锁并允许删除",
+  });
+  if (!ok) return false;
+
+  for (const p of paths) state.unlocked.add(p);
+  render();
+  return true;
+}
+
+async function toggleSelect(path) {
   const it = state.items.find((i) => i.path === path);
-  if (!it || it.risk === "protected") return;
+  if (!it) return;
+  if (isLocked(it)) {
+    // 点锁＝先解锁；确认后顺着用户的勾选意图直接选中
+    if (await requestUnlock([path])) state.selection.add(path);
+    render();
+    return;
+  }
   if (state.selection.has(path)) state.selection.delete(path);
   else state.selection.add(path);
   render();
@@ -1413,6 +1611,85 @@ async function reveal(path) {
   });
 }
 
+/* 弹窗收起：先播退出动画再隐藏；被甩出去时顺着惯性走 */
+function dismissModal(modal, after) {
+  const card = modal.querySelector(".modal-card");
+  const dragged = card && card.dataset.dragged === "1";
+  modal.classList.add("is-closing");
+  modal.dataset.closing = "1";
+  setTimeout(() => {
+    modal.classList.remove("on", "is-closing");
+    delete modal.dataset.closing;
+    if (card) {
+      card.style.translate = "";
+      card.style.opacity = "";
+      delete card.dataset.dragged;
+    }
+    if (after) after();
+  }, dragged ? 150 : 180);
+}
+
+function resetModal(modal) {
+  modal.classList.remove("is-closing");
+  modal.style.opacity = "";
+  delete modal.dataset.closing;
+  const card = modal.querySelector(".modal-card");
+  if (card) {
+    card.style.translate = "";
+    card.style.opacity = "";
+    delete card.dataset.dragged;
+    card.classList.remove("is-dragging");
+  }
+}
+
+/* 弹窗可抓、可拖、可中途反悔：跟手、上拉有阻尼、松手按位移和速度决定甩掉还是弹回 */
+function bindModalDrag(modal) {
+  const card = modal.querySelector(".modal-card");
+  if (!card || card._dragBound) return;
+  card._dragBound = true;
+  let pid = null, startY = 0, startT = 0, dy = 0;
+
+  card.addEventListener("pointerdown", (e) => {
+    if ((e.button != null && e.button !== 0) || modal.dataset.closing) return;
+    if (e.target.closest("button, input, textarea, select, a, .panel-list")) return;
+    pid = e.pointerId;
+    startY = e.clientY;
+    startT = performance.now();
+    dy = 0;
+    card.classList.add("is-dragging");
+    try { card.setPointerCapture(pid); } catch (_) {}
+  });
+
+  card.addEventListener("pointermove", (e) => {
+    if (pid === null || e.pointerId !== pid) return;
+    const raw = e.clientY - startY;
+    dy = raw < 0 ? raw * 0.28 : raw;
+    card.style.translate = `0 ${dy}px`;
+    modal.style.opacity = String(Math.max(0.25, 1 - Math.max(0, dy) / 340));
+  });
+
+  const release = () => {
+    if (pid === null) return;
+    pid = null;
+    card.classList.remove("is-dragging");
+    modal.style.opacity = "";
+    const dt = Math.max(1, performance.now() - startT);
+    const velocity = dy / dt;
+    const height = card.getBoundingClientRect().height;
+    const limit = Math.min(120, height * 0.26);
+    if (dy > limit || velocity > 0.55) {
+      card.dataset.dragged = "1";
+      card.style.translate = `0 ${height + 120}px`;
+      card.style.opacity = "0";
+      if (modal._dismiss) modal._dismiss();
+    } else {
+      card.style.translate = "0 0";
+    }
+  };
+  card.addEventListener("pointerup", release);
+  card.addEventListener("pointercancel", release);
+}
+
 /* 页面内确认弹窗：WKWebView 不会弹原生 confirm，必须自己实现 */
 function askConfirm({ title, body, okLabel = "确定", cancelLabel = "取消", hideCancel = false }) {
   return new Promise((resolve) => {
@@ -1422,16 +1699,26 @@ function askConfirm({ title, body, okLabel = "确定", cancelLabel = "取消", h
     el("modal-ok").textContent = okLabel;
     el("modal-cancel").textContent = cancelLabel;
     el("modal-cancel").style.display = hideCancel ? "none" : "";
+    resetModal(modal);
+    modal.classList.remove("is-wide");
+    modal.querySelector(".modal-card").classList.remove("is-wide");
     modal.classList.add("on");
+    bindModalDrag(modal);
 
+    let closed = false;
     const done = (value) => {
-      modal.classList.remove("on");
-      el("modal-cancel").style.display = "";
-      el("modal-ok").onclick = null;
-      el("modal-cancel").onclick = null;
+      if (closed) return;
+      closed = true;
+      modal._dismiss = null;
       document.removeEventListener("keydown", onKey, true);
-      resolve(value);
+      dismissModal(modal, () => {
+        el("modal-cancel").style.display = "";
+        el("modal-ok").onclick = null;
+        el("modal-cancel").onclick = null;
+        resolve(value);
+      });
     };
+    modal._dismiss = () => done(false);
     const onKey = (e) => {
       if (e.key === "Escape") { e.preventDefault(); done(false); }
       else if (e.key === "Enter") { e.preventDefault(); done(true); }
@@ -1451,18 +1738,30 @@ function openPanel(title, body, bind) {
     const modal = el("modal");
     el("modal-title").textContent = title;
     el("modal-body").innerHTML = body;
+    // 列表型面板需要更宽的卡片；确认弹窗保持窄卡片
+    const isList = /panel-list/.test(body);
+    el("modal-body").classList.toggle("has-list", isList);
+    modal.querySelector(".modal-card").classList.toggle("is-wide", isList);
     el("modal-ok").textContent = "关闭";
     el("modal-cancel").style.display = "none";
+    resetModal(modal);
     modal.classList.add("on");
+    bindModalDrag(modal);
 
+    let closed = false;
     const done = () => {
-      modal.classList.remove("on");
-      el("modal-cancel").style.display = "";
-      el("modal-ok").onclick = null;
-      el("modal-cancel").onclick = null;
-      modal.onclick = null;
-      resolve();
+      if (closed) return;
+      closed = true;
+      modal._dismiss = null;
+      dismissModal(modal, () => {
+        el("modal-cancel").style.display = "";
+        el("modal-ok").onclick = null;
+        el("modal-cancel").onclick = null;
+        modal.onclick = null;
+        resolve();
+      });
     };
+    modal._dismiss = done;
     el("modal-ok").onclick = done;
     el("modal-cancel").onclick = done;
     modal.onclick = (e) => { if (e.target === modal) done(); };
@@ -1474,15 +1773,16 @@ function openPanel(title, body, bind) {
 
 function whitelistBody() {
   if (!state.whitelist.length) {
-    return `<div class="panel-empty">还没有白名单。在缓存详情里点「加入白名单」，这项以后就不再显示。</div>`;
+    return `<div class="panel-list"><div class="panel-empty">还没有白名单。在缓存详情里点「加入白名单」，这项以后就不再显示。</div></div>`;
   }
-  return state.whitelist.map((p) => `
+  const rows = state.whitelist.map((p) => `
     <div class="panel-row">
       <div class="panel-main">
         <div class="panel-path mono">${esc(p)}</div>
       </div>
       <button class="mini wl-remove" data-path="${esc(p)}">移除</button>
     </div>`).join("");
+  return `<div class="panel-list">${rows}</div>`;
 }
 
 function bindWhitelist() {
@@ -1524,21 +1824,24 @@ async function addWhitelist(path) {
 /* ---------------- 清理记录 ---------------- */
 
 function historyBody(batches) {
-  if (!batches.length) return `<div class="panel-empty">还没有清理记录。</div>`;
-  return batches.map((b) => {
+  if (!batches.length) return `<div class="panel-list"><div class="panel-empty">还没有清理记录。清理过的批次会出现在这里，可逐条撤销。</div></div>`;
+  const rows = batches.map((b) => {
     const when = b.at ? new Date(b.at * 1000).toLocaleString() : "未知时间";
     const names = (b.names || []).slice(0, 3).map(esc).join("、");
+    const modeLabel = b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : (b.mode === "large" ? "大文件" : "残留")));
     return `
       <div class="panel-row">
         <div class="panel-main">
-          <div class="panel-title">${esc(when)} · ${b.count} 项 · ${b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : (b.mode === "large" ? "大文件" : "残留")))}</div>
-          <div class="panel-path">${names}${b.count > 3 ? " 等" : ""}</div>
+          <div class="panel-title"><span class="panel-when">${esc(when)}</span>
+            <span class="panel-tag">${b.count} 项 · ${modeLabel}</span></div>
+          <div class="panel-path">${names}${(b.names || []).length > 3 ? ` 等 ${b.names.length} 项` : ""}</div>
         </div>
         ${b.undone
           ? '<span class="chip">已撤销</span>'
           : `<button class="mini undo-one" data-id="${esc(b.id)}">撤销</button>`}
       </div>`;
   }).join("");
+  return `<div class="panel-list">${rows}</div>`;
 }
 
 async function fetchHistory() {
@@ -1661,13 +1964,18 @@ async function trashPaths(paths) {
     .filter((i) => paths.includes(i.path))
     .reduce((s, i) => s + i.sizeBytes, 0);
 
-  const names = state.items.filter((i) => paths.includes(i.path)).slice(0, 3);
+  const included = state.items.filter((i) => paths.includes(i.path));
+  const names = included.slice(0, 3);
   const preview = names.map((i) => `· ${esc(i.name)}`).join("<br>");
   const more = paths.length > 3 ? `<br>· 等共 ${paths.length} 项` : "";
+  const hasProtected = included.some((i) => i.risk === "protected");
+  const protectedWarn = hasProtected
+    ? `<br><b style="color:var(--protected)">其中包含已解锁的「建议保留」数据（可能是存档/档案），请确认已有备份。</b>`
+    : "";
 
   const ok = await askConfirm({
     title: `移到废纸篓 ${paths.length} 项`,
-    body: `${preview}${more}<br><br>共 <b>${formatSize(size)}</b>。文件进入废纸篓后可随时恢复。`,
+    body: `${preview}${more}<br><br>共 <b>${formatSize(size)}</b>。文件进入废纸篓后可随时恢复。${protectedWarn}`,
     okLabel: "移到废纸篓",
   });
   if (!ok) return;
@@ -1677,7 +1985,7 @@ async function trashPaths(paths) {
     const res = await fetch("/api/trash", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths }),
+      body: JSON.stringify({ paths, ackProtected: hasProtected }),
     });
     const data = await res.json();
     if (!data.ok) {
@@ -1691,7 +1999,10 @@ async function trashPaths(paths) {
     } else {
       setResult(`已将 ${data.removed} 项移到废纸篓，可点「撤销上次清理」恢复`, false);
     }
-    for (const p of paths) state.selection.delete(p);
+    for (const p of paths) {
+      state.selection.delete(p);
+      state.unlocked.delete(p);
+    }
     if (paths.includes(state.inspecting)) state.inspecting = null;
     await pull();
     await loadTrashInfo();
@@ -1741,6 +2052,8 @@ function applyState(data) {
     state.resAppDefaults = null;
     state.recent = [];
     state.flowSig = "";
+    state.unlocked.clear();
+    state.unlockScanSig = "";
   }
 
   // 清理已不存在的选中项（卸载模式的选中项是关联文件，不在 items 里）
@@ -1749,7 +2062,17 @@ function applyState(data) {
     for (const p of Array.from(state.selection)) {
       if (!alive.has(p)) state.selection.delete(p);
     }
+    for (const p of Array.from(state.unlocked)) {
+      if (!alive.has(p)) state.unlocked.delete(p);
+    }
   }
+
+  // 新一轮扫描完成后，「建议保留」解锁状态全部过期，重新上锁（与解锁弹窗承诺一致）
+  const scanSig = `${mode}:${data.finishedAt || 0}`;
+  if (state.unlockScanSig && state.unlockScanSig !== scanSig && !state.running) {
+    state.unlocked.clear();
+  }
+  if (!state.running) state.unlockScanSig = scanSig;
   if (state.inspecting && !state.items.some((i) => i.path === state.inspecting)) {
     state.inspecting = null;
   }
@@ -1791,6 +2114,19 @@ async function pull() {
 
 async function switchMode(mode) {
   if (mode === state.mode) return;
+  if ((state.batchActive || state.running) && mode !== "home") {
+    setResult(state.batchActive
+      ? "全部重扫进行中，请等待当前批次完成后再切换分区"
+      : "当前分区扫描中，请等待扫描完成后再切换", true);
+    const tabs = el("mode-tabs");
+    if (tabs) {
+      tabs.classList.remove("shake");
+      void tabs.offsetWidth;
+      tabs.classList.add("shake");
+      setTimeout(() => tabs.classList.remove("shake"), 520);
+    }
+    return;
+  }
   const res = await fetch("/api/mode", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -1884,6 +2220,14 @@ document.querySelectorAll("#map-group button").forEach((b) => {
     state.mapGroup = b.dataset.group;
     render();
   };
+});
+
+// 动效样式只在主页设置一次；分布页跟随同一全局偏好。
+window.addEventListener("cleargent:fx-change", (e) => {
+  const fx = e.detail;
+  if (!fx || fx === state.mapFx) return;
+  state.mapFx = fx;
+  if (state.view === "map") renderMap();
 });
 
 // 窗口尺寸变化时重排树图：方块是绝对定位的，不会跟着容器自动变
