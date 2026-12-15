@@ -15,3 +15,6 @@ build/ClearGent-test
 AGENTS.md
 项目进度.md
 构建与打包.md
+
+# 宣传片素材（大文件只放 Release，不入库）
+promo/
