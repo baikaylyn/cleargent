@@ -333,9 +333,45 @@
 }
 
 - (void)refreshTrashState {
-    NSArray *items = [self trashContents];
-    NSInteger count = (NSInteger)items.count;
-    unsigned long long size = [self totalSizeOf:items];
+    [self refreshTrashStateWithCompletion:nil];
+}
+
+// 把算好的状态应用到菜单栏/悬浮窗。complete=NO 表示还有新条目体积在后台统计。
+- (void)applyTrashStateCount:(NSInteger)count size:(unsigned long long)size complete:(BOOL)complete {
+    NSInteger previousCount = self.lastKnownCount;
+    unsigned long long previousSize = self.lastKnownSize;
+    BOOL changed = (count != previousCount) || (size != previousSize);
+    self.lastKnownCount = count;
+    self.lastKnownSize = size;
+
+    if (changed) {
+        // 内容变了：之前手动关掉的悬浮窗重新出现
+        self.widgetDismissed = NO;
+        if (complete) {
+            NotifyLog(@"废纸篓 %ld 项 / %@（精确=%d）", (long)count,
+                      HumanSize(size), self.trashCountExact);
+        }
+    }
+
+    [self updateTrashWidgetCount:count size:size];
+    if (complete) [self recordTrashSample:size];
+}
+
+// 主线程入口：目录枚举只列废纸篓直接子项（快）；递归体积全部丢到后台串行队列，
+// 并按路径缓存，只计算新增条目。删除东西后不再在主线程遍历整个废纸篓。
+- (void)refreshTrashStateWithCompletion:(void (^)(void))completion {
+    if (completion) {
+        if (self.trashRefreshCompletion) {
+            // 上一个等待回包的请求先用现有缓存值回掉，避免前端挂起
+            void (^old)(void) = self.trashRefreshCompletion;
+            self.trashRefreshCompletion = nil;
+            old();
+        }
+        self.trashRefreshCompletion = [completion copy];
+    }
+
+    if (!self.trashSizeCache) self.trashSizeCache = [NSMutableDictionary dictionary];
+    NSArray<NSString *> *items = [self trashContents];
 
     // 外置卷挂载/卸载、或卷上首次产生 .Trashes/<uid> 后，可监听目录集合会变；
     // 与当前 FSEvents 流不一致就重建（实现见 AppController+TrashWatch.m）。
@@ -343,42 +379,74 @@
     if (![roots isEqualToArray:self.trashWatchPaths]) {
         [self rebuildTrashStream];
     }
-    NSInteger previousCount = self.lastKnownCount;
-    BOOL changed = (count != previousCount) || (size != self.lastKnownSize);
-    self.lastKnownCount = count;
-    self.lastKnownSize = size;
 
-    if (changed) {
-        // 内容变了：之前手动关掉的悬浮窗重新出现
-        self.widgetDismissed = NO;
-        NotifyLog(@"废纸篓 %ld 项 / %@（精确=%d）", (long)count,
-                  HumanSize(size), self.trashCountExact);
+    NSSet<NSString *> *present = [NSSet setWithArray:items];
+    for (NSString *key in self.trashSizeCache.allKeys) {
+        if (![present containsObject:key]) [self.trashSizeCache removeObjectForKey:key];
     }
 
-    // 只要废纸篓里有东西就显示悬浮窗
-    [self updateTrashWidgetCount:count size:size];
+    NSMutableArray<NSString *> *missing = [NSMutableArray array];
+    unsigned long long knownSize = 0;
+    for (NSString *p in items) {
+        NSNumber *cached = self.trashSizeCache[p];
+        if (cached) knownSize += cached.unsignedLongLongValue;
+        else [missing addObject:p];
+    }
 
-    // 顺手记一个每日采样，菜单栏的趋势折线用它（内部有节流，不会频繁写盘）
-    [self recordTrashSample:size];
+    self.trashRefreshGeneration += 1;
+    NSUInteger gen = self.trashRefreshGeneration;
+
+    if (missing.count == 0) {
+        [self applyTrashStateCount:(NSInteger)items.count size:knownSize complete:YES];
+        if (self.trashRefreshCompletion) {
+            void (^done)(void) = self.trashRefreshCompletion;
+            self.trashRefreshCompletion = nil;
+            done();
+        }
+        return;
+    }
+
+    // 有缓存时先用已知项之和立即更新（新条目算完再补差）；缓存为空时先不闪成 0 B，
+    // 等后台遍历完一次性应用。
+    if (knownSize > 0 || items.count == 0) {
+        [self applyTrashStateCount:(NSInteger)items.count size:knownSize complete:NO];
+    } else {
+        self.lastKnownCount = (NSInteger)items.count;
+    }
+
+    NSArray<NSString *> *toCompute = [missing copy];
+    static dispatch_queue_t trashSizeQueue;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        trashSizeQueue = dispatch_queue_create("com.wilkins.agentclear.trashsize", DISPATCH_QUEUE_SERIAL);
+    });
+    __weak typeof(self) weakSelf = self;
+    dispatch_async(trashSizeQueue, ^{
+        NSMutableDictionary<NSString *, NSNumber *> *computed = [NSMutableDictionary dictionaryWithCapacity:toCompute.count];
+        for (NSString *p in toCompute) {
+            computed[p] = @(ACPathSizeBytes(p));
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            AppController *strongSelf = weakSelf;
+            if (!strongSelf) return;
+            for (NSString *p in computed) strongSelf.trashSizeCache[p] = computed[p];
+            if (gen != strongSelf.trashRefreshGeneration) return;   // 已有更新的一轮在算，交给它应用
+            unsigned long long total = 0;
+            for (NSString *p in items) total += [strongSelf.trashSizeCache[p] unsignedLongLongValue];
+            [strongSelf applyTrashStateCount:(NSInteger)items.count size:total complete:YES];
+            if (strongSelf.trashRefreshCompletion) {
+                void (^done)(void) = strongSelf.trashRefreshCompletion;
+                strongSelf.trashRefreshCompletion = nil;
+                done();
+            }
+        });
+    });
 }
 
 // 递归统计体积；目录要逐层走，attributesOfItem 只给目录自身的大小
-- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths {    unsigned long long total = 0;
-    NSFileManager *fm = [NSFileManager defaultManager];
-    for (NSString *p in paths) {
-        NSDictionary *attrs = [fm attributesOfItemAtPath:p error:NULL];
-        if (!attrs) continue;
-        if ([attrs[NSFileType] isEqualToString:NSFileTypeDirectory]) {
-            NSDirectoryEnumerator *e = [fm enumeratorAtPath:p];
-            for (NSString *rel in e) {
-                (void)rel;   // 只为遍历；文件属性直接从枚举器取
-                NSDictionary *a = [e fileAttributes];
-                total += [a[NSFileSize] unsignedLongLongValue];
-            }
-        } else {
-            total += [attrs[NSFileSize] unsignedLongLongValue];
-        }
-    }
+- (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths {
+    unsigned long long total = 0;
+    for (NSString *p in paths) total += ACPathSizeBytes(p);
     return total;
 }
 

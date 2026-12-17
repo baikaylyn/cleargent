@@ -94,6 +94,7 @@
 - (void)handleWhitelist:(NSDictionary *)payload ident:(NSNumber *)ident;
 - (void)startTrashSweep;
 - (void)refreshTrashState;
+- (void)refreshTrashStateWithCompletion:(void (^)(void))completion;
 - (unsigned long long)totalSizeOf:(NSArray<NSString *> *)paths;
 - (void)emptyTrash:(id)sender;
 - (BOOL)emptyTrashDirectly;

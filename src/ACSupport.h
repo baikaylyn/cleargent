@@ -29,6 +29,7 @@ BOOL ACTmpChildNameAllowed(NSString *name);
 NSString *ACCanonicalTempPath(NSString *path);
 BOOL ACPathMatchesStateItems(NSString *path, NSArray *states);
 BOOL ACPathMatchesTrashLog(NSString *path, NSArray *batches);
+unsigned long long ACPathSizeBytes(NSString *path);
 
 /// 读一个 .app 的 Info.plist。macOS 原生应用在 Contents/ 下；App Store 装的
 /// iPhone / iPad 应用是扁平「包裹式」包，Info.plist 在包根或 Wrapper/WrappedBundle 里。

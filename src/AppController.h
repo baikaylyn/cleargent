@@ -59,6 +59,9 @@
 @property (nonatomic, assign) NSInteger lastKnownCount;
 @property (nonatomic, assign) unsigned long long lastKnownSize;
 @property (nonatomic, assign) BOOL trashCountExact;   // 能否真正列目录（需完全磁盘访问权限）
+@property (nonatomic, strong) NSMutableDictionary<NSString *, NSNumber *> *trashSizeCache;
+@property (nonatomic, assign) NSUInteger trashRefreshGeneration;
+@property (nonatomic, copy) void (^trashRefreshCompletion)(void);
 @property (nonatomic, assign) NSTimeInterval launchedAt;
 @property (nonatomic, strong) NSStatusItem *statusItem;   // 菜单栏：缓存总量 + 一键清理
 // 自绘下拉面板：原生 NSMenu 必然是半透明材质，只有自己画才能不透

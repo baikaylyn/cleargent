@@ -193,6 +193,20 @@ int ACRunSelfTest(NSString *sheetPath) {
         AC_CHECK(ACPathMatchesTrashLog(@"/tmp/mg-speed", log), "撤销信任清理记录原路径");
         AC_CHECK(!ACPathMatchesTrashLog(@"/Users/x/Documents/other", log), "撤销不信任伪装路径");
 
+        // 7) 后台体积统计用的 POSIX 递归求和
+        NSString *sizeDir = [NSTemporaryDirectory() stringByAppendingPathComponent:
+                             [NSString stringWithFormat:@"acselftest-size-%d", getpid()]];
+        NSFileManager *sfm = [NSFileManager defaultManager];
+        [sfm removeItemAtPath:sizeDir error:NULL];
+        [sfm createDirectoryAtPath:[sizeDir stringByAppendingPathComponent:@"sub"]
+       withIntermediateDirectories:YES attributes:nil error:NULL];
+        [[NSMutableData dataWithLength:123] writeToFile:[sizeDir stringByAppendingPathComponent:@"a.bin"] atomically:YES];
+        [[NSMutableData dataWithLength:456] writeToFile:[[sizeDir stringByAppendingPathComponent:@"sub"] stringByAppendingPathComponent:@"b.bin"] atomically:YES];
+        AC_CHECK(ACPathSizeBytes(sizeDir) == 579, "ACPathSizeBytes 递归统计目录体积");
+        AC_CHECK(ACPathSizeBytes([sizeDir stringByAppendingPathComponent:@"a.bin"]) == 123, "ACPathSizeBytes 统计单文件");
+        AC_CHECK(ACPathSizeBytes(@"/nonexistent-acselftest-path") == 0, "ACPathSizeBytes 不存在路径返回 0");
+        [sfm removeItemAtPath:sizeDir error:NULL];
+
         printf("== %s：%d 项失败 ==\n", failures == 0 ? "通过" : "失败", failures);
         return failures == 0 ? 0 : 1;
     }

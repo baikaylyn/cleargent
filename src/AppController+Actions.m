@@ -15,13 +15,15 @@
 @implementation AppController (Actions)
 
 - (void)handleTrashInfo:(NSNumber *)ident {
-    [self refreshTrashState];
-    [self reply:ident payload:@{
-        @"ok": @YES,
-        @"count": @(self.lastKnownCount),
-        @"size": @(self.lastKnownSize),
-        @"exact": @(self.trashCountExact),
-        @"needsPermission": @(!self.trashCountExact),
+    // 体积统计可能在后台遍历很大的废纸篓，不能卡住主线程；算完再回包
+    [self refreshTrashStateWithCompletion:^{
+        [self reply:ident payload:@{
+            @"ok": @YES,
+            @"count": @(self.lastKnownCount),
+            @"size": @(self.lastKnownSize),
+            @"exact": @(self.trashCountExact),
+            @"needsPermission": @(!self.trashCountExact),
+        }];
     }];
 }
 

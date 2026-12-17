@@ -6,6 +6,10 @@
 //
 
 #import "ACSupport.h"
+#import <dirent.h>
+#import <sys/stat.h>
+#import <string.h>
+#import <limits.h>
 
 NSString *MimeForPath(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
@@ -16,6 +20,40 @@ NSString *MimeForPath(NSString *path) {
     if ([ext isEqualToString:@"png"]) return @"image/png";
     if ([ext isEqualToString:@"json"]) return @"application/json";
     return @"application/octet-stream";
+}
+
+static unsigned long long ACLocalSizeBytes(const char *path) {
+    struct stat st;
+    if (!path || lstat(path, &st) != 0) return 0;
+    if (!S_ISDIR(st.st_mode)) return (unsigned long long)st.st_size;
+    DIR *dir = opendir(path);
+    if (!dir) return 0;
+    unsigned long long total = 0;
+    size_t plen = strlen(path);
+    struct dirent *ent;
+    while ((ent = readdir(dir))) {
+        const char *name = ent->d_name;
+        if (name[0] == '.' && (name[1] == '\0' || (name[1] == '.' && name[2] == '\0'))) continue;
+        size_t nlen = strlen(name);
+        if (plen + 1 + nlen >= PATH_MAX) continue;
+        char child[PATH_MAX];
+        memcpy(child, path, plen);
+        child[plen] = '/';
+        memcpy(child + plen + 1, name, nlen + 1);
+        struct stat cst;
+        if (lstat(child, &cst) == 0) {
+            if (S_ISDIR(cst.st_mode)) total += ACLocalSizeBytes(child);
+            else total += (unsigned long long)cst.st_size;
+        }
+    }
+    closedir(dir);
+    return total;
+}
+
+// 快速递归求文件/目录体积（POSIX 遍历，不创建 Foundation 字典；调用方放到后台线程）
+unsigned long long ACPathSizeBytes(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return 0;
+    return ACLocalSizeBytes(path.fileSystemRepresentation);
 }
 
 NSString *ACCanonicalTempPath(NSString *path) {
