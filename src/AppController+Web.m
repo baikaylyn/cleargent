@@ -65,6 +65,42 @@
     completionHandler();
 }
 
+
+/// 发给界面的状态负载：除当前页数据外，额外附上全局扫描态与进度。
+/// 这样扫描中切换到其它页面查看时，顶栏仍能显示扫描进度/活动页签/中断入口。
+- (NSMutableDictionary *)webStatePayloadForMode:(NSString *)mode {
+    if ([mode isEqualToString:@"home"]) [self refreshHomeState];
+    BOOL busy = [self isScanBusy];
+    NSMutableDictionary *out = [[self stateForMode:mode] mutableCopy];
+    out[@"whitelist"] = [self whitelist];
+    out[@"batch"] = @(self.batchActive);
+    out[@"scanActive"] = @(busy);
+    out[@"scanMode"] = busy ? (self.scanMode ?: @"") : @"";
+
+    NSMutableDictionary *scanState = self.scanMode ? [self stateForMode:self.scanMode] : nil;
+    double progress = scanState ? [scanState[@"progress"] doubleValue] : 0;
+    out[@"scanProgress"] = @(progress);
+    out[@"scanStatus"] = (scanState && scanState[@"status"]) ? scanState[@"status"] : @"";
+    double percent = 0;
+    if (busy) {
+        if (self.batchActive) {
+            NSArray *modes = @[@"orphan", @"junk", @"uninstall", @"usage", @"large"];
+            NSUInteger idx = [modes indexOfObject:self.scanMode ?: @""];
+            if (idx == NSNotFound) idx = 0;
+            percent = ((double)idx + MAX(0, MIN(1, progress))) / (double)modes.count;
+        } else {
+            percent = MAX(0, MIN(1, progress));
+        }
+    }
+    out[@"scanPercent"] = @(percent);
+
+    // 焦点应用由原生持有：状态被重载（换模式、重扫、前端手拉）后要补回去
+    if (self.focusApp && [mode isEqualToString:@"uninstall"]) out[@"focus"] = self.focusApp;
+    // 废纸篓提示条同理：切模式后也要还在（含「它的残留几项、多大」）
+    if (self.pendingInfo) out[@"pending"] = self.pendingInfo;
+    return out;
+}
+
 /* ---------------- JS ↔ 原生 ---------------- */
 
 - (void)userContentController:(WKUserContentController *)ucc
@@ -76,30 +112,19 @@
 
     if ([path isEqualToString:@"/api/state"]) {
         NSString *want = payload[@"mode"];
-        if ([want isKindOfClass:[NSString class]] && ![want isEqualToString:self.mode] &&
-            !(self.scanTask && self.scanTask.isRunning)) {
+        if ([want isKindOfClass:[NSString class]] && ![want isEqualToString:self.mode]) {
             [self switchMode:want];
         }
-        if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
-        NSMutableDictionary *out = [[self stateForMode:self.mode] mutableCopy];
-        out[@"whitelist"] = [self whitelist];
-        // 焦点应用由原生持有：状态被重载（换模式、重扫、前端手拉）后要补回去
-        if (self.focusApp && [self.mode isEqualToString:@"uninstall"]) out[@"focus"] = self.focusApp;
-        // 废纸篓提示条同理：切模式后也要还在（含「它的残留几项、多大」）
-        if (self.pendingInfo) out[@"pending"] = self.pendingInfo;
-        [self reply:ident payload:out];
+        [self reply:ident payload:[self webStatePayloadForMode:self.mode]];
     } else if ([path isEqualToString:@"/api/mode"]) {
-        NSString *want = payload[@"mode"];
-        if (self.scanTask && self.scanTask.isRunning) {
-            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，暂不能切换"}];
-        } else {
-            [self switchMode:want];
-            if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
-            NSMutableDictionary *out = [[self stateForMode:self.mode] mutableCopy];
-            out[@"whitelist"] = [self whitelist];
-            if (self.pendingInfo) out[@"pending"] = self.pendingInfo;
-            [self reply:ident payload:out];
+        id want = payload[@"mode"];
+        if (![want isKindOfClass:[NSString class]]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"无效的分区"}];
+            return;
         }
+        // 扫描期间允许切换分区查看；页面内的清理/卸载等操作由前端置灰、原生兜底拦截
+        [self switchMode:want];
+        [self reply:ident payload:[self webStatePayloadForMode:self.mode]];
     } else if ([path isEqualToString:@"/api/scan"]) {
         BOOL quick = [payload[@"quick"] boolValue];
         // 主页/单卡「重扫」：只更新那一页的数据，不把界面切走
@@ -108,12 +133,23 @@
         if (quiet) self.quietScan = YES;
         [self startScan:ident mode:payload[@"mode"] ?: self.mode quick:quick];
         self.quietScan = wasQuiet;
+    } else if ([path isEqualToString:@"/api/scan/stop"]) {
+        BOOL stopped = [self stopScan];
+        [self reply:ident payload:@{@"ok": @YES, @"stopped": @(stopped)}];
     } else if ([path isEqualToString:@"/api/trash"]) {
-        [self handleTrash:payload[@"paths"]
-           allowProtected:[payload[@"ackProtected"] boolValue]
-                    ident:ident];
+        if ([self isScanBusy]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，已禁用清理操作；可先中断扫描"}];
+        } else {
+            [self handleTrash:payload[@"paths"]
+               allowProtected:[payload[@"ackProtected"] boolValue]
+                        ident:ident];
+        }
     } else if ([path isEqualToString:@"/api/uninstall"]) {
-        [self handleUninstall:payload ident:ident];
+        if ([self isScanBusy]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，已禁用卸载操作；可先中断扫描"}];
+        } else {
+            [self handleUninstall:payload ident:ident];
+        }
     } else if ([path isEqualToString:@"/api/appicon"]) {
         [self handleAppIcon:payload[@"path"] ident:ident];
     } else if ([path isEqualToString:@"/api/reveal"]) {
@@ -121,11 +157,19 @@
     } else if ([path isEqualToString:@"/api/trashInfo"]) {
         [self handleTrashInfo:ident];
     } else if ([path isEqualToString:@"/api/emptyTrash"]) {
-        [self handleEmptyTrash:ident];
+        if ([self isScanBusy]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，已禁用清空废纸篓；可先中断扫描"}];
+        } else {
+            [self handleEmptyTrash:ident];
+        }
     } else if ([path isEqualToString:@"/api/clearRecentItems"]) {
-        NSInteger removed = [self clearRecentItemsMenu];
-        [self reply:ident payload:@{@"ok": @YES, @"removed": @(removed),
-                                    @"left": @([self recentItemsCount])}];
+        if ([self isScanBusy]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，已禁用清空最近项目；可先中断扫描"}];
+        } else {
+            NSInteger removed = [self clearRecentItemsMenu];
+            [self reply:ident payload:@{@"ok": @YES, @"removed": @(removed),
+                                        @"left": @([self recentItemsCount])}];
+        }
     } else if ([path isEqualToString:@"/api/scanAll"]) {
         [self startScanAll:ident];
     } else if ([path isEqualToString:@"/api/focusOrphans"]) {
@@ -136,7 +180,11 @@
     } else if ([path isEqualToString:@"/api/export"]) {
         [self handleExport:ident];
     } else if ([path isEqualToString:@"/api/undo"]) {
-        [self handleUndo:payload[@"batchId"] ident:ident];
+        if ([self isScanBusy]) {
+            [self reply:ident payload:@{@"ok": @NO, @"error": @"扫描进行中，已禁用撤销操作；可先中断扫描"}];
+        } else {
+            [self handleUndo:payload[@"batchId"] ident:ident];
+        }
     } else if ([path isEqualToString:@"/api/history"]) {
         [self handleHistory:ident];
     } else if ([path isEqualToString:@"/api/whitelist"]) {

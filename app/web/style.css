@@ -1258,6 +1258,63 @@ footer::before {
   text-shadow: 0 0 12px color-mix(in srgb, var(--tab) 70%, transparent);
 }
 
+
+/* 扫描期间：页签保持可切换（仅当前扫描页签脉动），页面内操作项统一置灰 */
+.mode-tabs button.scan-active {
+  color: #fff;
+  animation: tab-scan-pulse 1.15s ease-in-out infinite;
+}
+
+#stop-scan {
+  flex: 0 0 auto;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  color: var(--caution);
+  background: color-mix(in srgb, var(--caution) 13%, transparent);
+  border-color: color-mix(in srgb, var(--caution) 34%, transparent);
+}
+
+#stop-scan:hover:not(:disabled) {
+  color: #ffd27a;
+  background: color-mix(in srgb, var(--caution) 22%, transparent);
+  border-color: color-mix(in srgb, var(--caution) 52%, transparent);
+}
+
+#stop-scan:disabled {
+  opacity: .55;
+}
+
+body.scan-busy #rescan,
+body.scan-busy #scope,
+body.scan-busy .scan-all,
+body.scan-busy .hcard-acts .mini[data-redo],
+body.scan-busy footer button,
+body.scan-busy aside button,
+body.scan-busy #banner button,
+body.scan-busy .detail button:not(#close-detail) {
+  opacity: .35;
+  filter: saturate(.5);
+  cursor: not-allowed !important;
+  transform: none !important;
+}
+
+body.scan-busy .check {
+  opacity: .4;
+  cursor: not-allowed !important;
+}
+
+body.scan-busy .hcard-acts .mini[data-redo]:hover,
+body.scan-busy footer button:hover,
+body.scan-busy aside button:hover,
+body.scan-busy .detail button:not(#close-detail):hover {
+  background: var(--glass-2);
+  border-color: var(--hair);
+  color: var(--text-2);
+}
+
 /* 全局批次扫描时，非主页分区明确锁定；当前扫描中的页签持续发光。 */
 .mode-tabs.is-locked button.is-locked {
   opacity: .38;

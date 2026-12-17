@@ -12,6 +12,10 @@
 
 @implementation AppController (Scan)
 
+- (BOOL)isScanBusy {
+    return (self.scanTask && self.scanTask.isRunning) || self.batchActive || self.scanCanceled;
+}
+
 - (void)startScan:(NSNumber *)ident mode:(NSString *)mode {
     [self startScan:ident mode:mode quick:NO];
 }
@@ -21,6 +25,8 @@
         [self reply:ident payload:@{@"ok": @YES, @"started": @NO}];
         return;
     }
+    if (self.scanCanceled) [self finishCanceledScan];
+    self.scanCanceled = NO;
     if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"uninstall"] &&
         ![mode isEqualToString:@"usage"] && ![mode isEqualToString:@"large"]) {
         mode = @"orphan";
@@ -98,6 +104,12 @@
 }
 
 - (void)pollState {
+    if (self.scanCanceled) {
+        if (!(self.scanTask && self.scanTask.isRunning)) {
+            [self finishCanceledScan];
+        }
+        return;
+    }
     NSData *data = [NSData dataWithContentsOfFile:self.statePath];
     NSMutableDictionary *target = [self stateForMode:self.scanMode];
     if (data.length) {
@@ -147,11 +159,83 @@
 
         if (self.batchActive) {
             [self advanceBatchScan];
-        } else if (self.pendingQuery) {
-            // 上一轮被别的模式占着，现在补扫一遍
-            [self prepareLeftoversForPending:self.pendingInfo];
+        } else {
+            if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
+            if (self.pendingQuery) {
+                // 上一轮被别的模式占着，现在补扫一遍
+                [self prepareLeftoversForPending:self.pendingInfo];
+            }
         }
     }
+}
+
+/// 中断当前扫描（单个分区或主页「全部重扫」批次）。
+/// 返回是否有正在进行的扫描被请求中断。
+- (BOOL)stopScan {
+    BOOL running = self.scanTask && self.scanTask.isRunning;
+    if (!running && !self.batchActive) return NO;
+
+    self.scanCanceled = YES;
+    self.batchActive = NO;
+    self.scanAllQueue = nil;
+
+    if (self.scanMode) {
+        NSMutableDictionary *st = [self stateForMode:self.scanMode];
+        if (st && st != self.homeState) st[@"status"] = @"正在中断扫描…";
+    }
+
+    if (running) {
+        NSTask *task = self.scanTask;
+        [task terminate];
+        __weak typeof(self) weakSelf = self;
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            AppController *strongSelf = weakSelf;
+            NSTask *t = strongSelf.scanTask;
+            if (strongSelf.scanCanceled && t && t.isRunning && t.processIdentifier > 0) {
+                kill(t.processIdentifier, SIGKILL);
+            }
+        });
+    } else {
+        [self finishCanceledScan];
+    }
+
+    [self updateStatusItem];
+    if ([self.mode isEqualToString:@"home"]) {
+        [self refreshHomeState];
+        if (running) self.homeState[@"status"] = @"正在中断扫描…";
+    }
+    return YES;
+}
+
+/// 中断收尾：丢弃本轮未完成结果，恢复显示上次落盘缓存（不覆盖旧缓存）。
+- (void)finishCanceledScan {
+    self.scanCanceled = NO;
+    if (self.pollTimer) {
+        [self.pollTimer invalidate];
+        self.pollTimer = nil;
+    }
+    self.scanTask = nil;
+
+    NSString *mode = self.scanMode ?: @"orphan";
+    NSMutableDictionary *target = [self stateForMode:mode];
+    NSMutableDictionary *prev = [self loadStateAtPath:[self cachePathForMode:mode] mode:mode];
+    BOOL hasCache = [prev[@"hasCache"] boolValue];
+    [target removeAllObjects];
+    [target addEntriesFromDictionary:prev];
+    target[@"running"] = @NO;
+    target[@"progress"] = @0;
+    target[@"hasCache"] = @(hasCache);
+    target[@"status"] = hasCache ? @"已中断扫描 · 显示上次结果"
+                                 : @"已中断扫描 · 点「重新扫描」重新开始";
+    if (self.focusApp && [mode isEqualToString:@"uninstall"]) target[@"focus"] = self.focusApp;
+    if ([self.mode isEqualToString:mode]) self.state = target;
+    if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
+
+    [self updateStatusItem];
+    [self refreshTrashState];
+    [self.web evaluateJavaScript:@"window.__scanStopped && window.__scanStopped()"
+               completionHandler:nil];
 }
 
 /* ---------------- 主页：各模式摘要 ---------------- */

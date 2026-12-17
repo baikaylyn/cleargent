@@ -24,6 +24,7 @@
 @property (nonatomic, copy) NSDictionary *pendingQuery;
 @property (nonatomic, strong) NSMutableDictionary *pendingInfo;
 @property (nonatomic, assign) BOOL batchActive;        // 主页「全部重扫」正在跑
+@property (nonatomic, assign) BOOL scanCanceled;       // 用户主动中断扫描，等待子进程退出后收尾
 @property (nonatomic, assign) BOOL quietScan;          // 后台扫描：不切换界面显示的模式
 @property (nonatomic, strong) NSMutableDictionary *homeState;   // 主页：各模式摘要
 @property (nonatomic, strong) NSMutableArray *scanAllQueue;     // 主页「全部重扫」的待跑队列

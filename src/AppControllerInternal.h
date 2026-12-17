@@ -41,6 +41,9 @@
 - (void)prepareLeftoversForPending:(NSDictionary *)payload;
 - (void)notePendingLeftovers:(NSDictionary *)focus;
 - (void)switchMode:(NSString *)mode;
+- (BOOL)isScanBusy;
+- (BOOL)stopScan;
+- (void)finishCanceledScan;
 - (NSString *)cachePathForMode:(NSString *)mode;
 @end
 

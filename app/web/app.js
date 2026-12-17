@@ -40,10 +40,17 @@ function tileFill(hex) {
 
 const CONF_LABEL = { high: "高", medium: "中", low: "低" };
 const MODE_ORDER = ["orphan", "junk", "uninstall", "usage", "large"];
+const MODE_TITLES = { home: "主页", orphan: "残留", junk: "缓存", uninstall: "卸载", usage: "隐私", large: "大文件" };
 
 function clampUnit(n) {
   n = Number(n) || 0;
   return Math.max(0, Math.min(1, n));
+}
+
+// 全局扫描态：单个分区扫描、主页全部重扫、或后台静默扫描都算。
+// 扫描期间只禁止操作项，不禁止切换页签查看。
+function isScanBusy() {
+  return !!(state.scanActive || state.batchActive || state.running || state.scanCanceled);
 }
 
 const el = (id) => document.getElementById(id);
@@ -54,6 +61,12 @@ const state = {
   running: false,
   status: "",
   progress: 0,
+  scanActive: false,
+  scanMode: "",
+  scanProgress: 0,
+  scanPercent: 0,
+  scanStatus: "",
+  scanCanceled: false,
   riskFilter: null,
   locFilter: null,
   query: "",
@@ -1131,10 +1144,21 @@ function renderFooter() {
 
 function renderHeader() {
   const batchScanning = !!state.batchActive;
-  const scanLocked = batchScanning || !!state.running;
-  el("status").textContent = state.status || (batchScanning ? "正在依次扫描五个分区…" : "准备就绪");
-  el("status").classList.toggle("is-batch-scanning", scanLocked);
-  document.body.classList.toggle("is-batch-scanning", scanLocked);
+  const scanBusy = isScanBusy();
+  const scanningOther = scanBusy && state.scanActive && state.scanMode && state.scanMode !== state.mode && !isHome();
+  let statusText = state.status || (batchScanning ? "正在依次扫描五个分区…" : "准备就绪");
+  if (state.scanCanceled) {
+    statusText = "正在中断扫描…";
+  } else if (scanningOther) {
+    const title = MODE_TITLES[state.scanMode] || "分区";
+    const pct = Math.round(clampUnit(state.scanProgress) * 100);
+    const detail = state.scanStatus ? state.scanStatus.replace(/…$/, "") + " · " : "";
+    statusText = `正在扫描「${title}」· ${detail}${pct}%`;
+  }
+  el("status").textContent = statusText;
+  el("status").classList.toggle("is-batch-scanning", scanBusy);
+  document.body.classList.toggle("is-batch-scanning", scanBusy);
+  document.body.classList.toggle("scan-busy", scanBusy);
 
   // 主页没有列表/分布、没有筛选，顶栏相关控件一律收起
   const hideChrome = isHome();
@@ -1142,34 +1166,38 @@ function renderHeader() {
   el("search").style.display = hideChrome ? "none" : "";
   el("scope").hidden = hideChrome || !isLarge();
   el("rescan").style.display = hideChrome ? "none" : "";
+  el("rescan").disabled = scanBusy;
+  el("scope").disabled = scanBusy;
+
+  const stopBtn = el("stop-scan");
+  if (stopBtn) {
+    stopBtn.hidden = !scanBusy;
+    stopBtn.disabled = !!state.scanCanceled;
+    stopBtn.textContent = state.scanCanceled ? "正在中断…" : "中断扫描";
+  }
 
   const activeCard = (state.cards || []).find((c) => c && c.running);
-  const activeMode = activeCard?.mode || (state.running ? state.mode : null);
+  const activeMode = (scanBusy && state.scanMode) || activeCard?.mode || (state.running ? state.mode : null);
   const tabs = el("mode-tabs");
-  tabs.classList.toggle("is-locked", scanLocked);
+  tabs.classList.remove("is-locked");
   document.querySelectorAll("#mode-tabs button").forEach((b) => {
-    const locked = scanLocked && b.dataset.mode !== "home";
-    b.classList.toggle("is-locked", locked);
-    b.classList.toggle("scan-active", !!activeMode && b.dataset.mode === activeMode);
-    if (locked) {
-      b.setAttribute("aria-disabled", "true");
-      b.disabled = true;
-      b.title = batchScanning ? "全部重扫进行中，完成后可切换分区" : "当前分区扫描中，完成后可切换";
-    } else {
-      b.removeAttribute("aria-disabled");
-      b.disabled = false;
-      b.removeAttribute("title");
-    }
+    const activeScan = !!activeMode && b.dataset.mode === activeMode;
+    b.classList.remove("is-locked");
+    b.classList.toggle("scan-active", activeScan);
+    b.removeAttribute("aria-disabled");
+    b.disabled = false;
+    b.title = activeScan ? "正在扫描这个分区，可随时点进来查看进度" : "";
   });
 
   const bar = el("progress");
-  bar.classList.toggle("on", state.running || batchScanning);
+  bar.classList.toggle("on", scanBusy);
   bar.classList.toggle("is-batch", batchScanning);
-  const headerPct = activeCard
-    ? Math.round(((MODE_ORDER.indexOf(activeCard.mode) < 0 ? 0 : MODE_ORDER.indexOf(activeCard.mode)) +
-        clampUnit(activeCard.progress)) / MODE_ORDER.length * 100)
-    : Math.round(state.progress * 100);
-  bar.querySelector("i").style.width = `${batchScanning ? Math.max(6, headerPct) : Math.round(state.progress * 100)}%`;
+  const pct = scanBusy
+    ? clampUnit(typeof state.scanPercent === "number" ? state.scanPercent
+        : (activeCard ? (MODE_ORDER.indexOf(activeCard.mode) + clampUnit(activeCard.progress)) / MODE_ORDER.length
+                      : state.progress))
+    : 0;
+  bar.querySelector("i").style.width = `${scanBusy ? Math.max(6, Math.round(pct * 100)) : 0}%`;
 
   const totalSize = state.items.reduce((s, i) => s + displaySize(i), 0);
   // 摘要做成「小标签 + 大数字」的统计块，而不是一行等字号文字
@@ -1250,6 +1278,7 @@ function homeCard(c, globalBusy) {
   const pct = Math.round((c.progress || 0) * 100);
   const now = c.running;
   const actionsLocked = !!globalBusy || now;
+  const redoLocked = actionsLocked;
   const sub = now
     ? `正在扫描 · ${pct}%`
     : (c.count
@@ -1273,10 +1302,10 @@ function homeCard(c, globalBusy) {
       <div class="hcard-foot">
         <span class="hcard-when">${esc(when)}</span>
         <span class="hcard-acts">
-          <button class="mini" data-open="${c.mode}" ${actionsLocked ? "disabled" : ""}
-            title="${actionsLocked ? "扫描进行中，完成后可进入该分区" : "查看该分区"}">查看</button>
-          <button class="mini" data-redo="${c.mode}" ${actionsLocked ? "disabled" : ""}
-            title="${actionsLocked ? "扫描进行中，完成后可再次扫描" : "重新扫描该分区"}">重扫</button>
+          <button class="mini" data-open="${c.mode}"
+            title="查看该分区">查看</button>
+          <button class="mini" data-redo="${c.mode}" ${redoLocked ? "disabled" : ""}
+            title="${redoLocked ? "扫描进行中，操作项暂时禁用；可先中断扫描" : "重新扫描该分区"}">重扫</button>
         </span>
       </div>
       <div class="hcard-bar${now ? " on" : ""}"><i style="width:${pct}%"></i></div>
@@ -1299,7 +1328,7 @@ function renderHome() {
   });
 
   const cards = Array.isArray(state.cards) ? state.cards : [];
-  const scanBusy = !!state.batchActive || !!state.running || cards.some((c) => c && c.running);
+  const scanBusy = isScanBusy() || cards.some((c) => c && c.running);
   const safeCount = state.safeCount || cards.reduce((s, c) => s + (c.safeCount || 0), 0);
   const safeBytes = state.safeBytes || cards.reduce((s, c) => s + (c.safeBytes || 0), 0);
 
@@ -1311,7 +1340,7 @@ function renderHome() {
       ? "这些是五个页面里默认就敢清的部分，点进对应页面再确认"
       : "没有默认可清的内容；也可以逐页重扫看看新变化");
   el("home-hint").textContent = scanBusy
-    ? "扫描中 · 五个分区入口暂时锁定，完成后自动恢复"
+    ? "扫描中 · 可随时切页查看，操作项会暂时置灰；需要停止可点顶栏「中断扫描」"
     : "依次扫完五页，约 1 分钟";
 
   const btn = el("scan-all");
@@ -1333,7 +1362,7 @@ function renderHome() {
     window.HomeFx.update({
       cards,
       batch: !!state.batchActive,
-      running: !!state.running,
+      running: isScanBusy(),
       status: el("home-sub").textContent || state.status || "",
       safeCount,
       safeBytes,
@@ -1352,7 +1381,7 @@ async function rescanQuiet(mode) {
 }
 
 async function scanAll() {
-  if (state.batchActive) return;
+  if (isScanBusy()) return;
   const res = await fetch("/api/scanAll", { method: "POST" });
   const data = await res.json().catch(() => ({}));
   if (data && data.started === false) setResult(data.error || "正在扫描，稍后再试", true);
@@ -1390,7 +1419,7 @@ function render() {
     el("note-text").innerHTML = `主页是五个页面的总览：每张卡片显示该页有几项、占多大、<br>
        其中多少项可以放心清。<br><br>
        想动手就点「查看」进对应页面；只刷新某一页点「重扫」。<br><br>
-       「全部重扫」会依次跑完五页，扫的过程中可以继续在其它页面操作。`;
+       「全部重扫」会依次跑完五页，扫的过程中可以切到任意页面查看，清理/卸载等操作项会暂时置灰；需要停止可点顶栏「中断扫描」。`;
     renderBanner();
     renderHeader();
     renderRecentCard();
@@ -1564,6 +1593,10 @@ function isLocked(it) {
 }
 
 async function requestUnlock(paths) {
+  if (isScanBusy()) {
+    setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
+    return false;
+  }
   const lockedItems = state.items.filter((i) => paths.includes(i.path) && isLocked(i));
   if (!lockedItems.length) return true;
 
@@ -1590,6 +1623,10 @@ async function requestUnlock(paths) {
 }
 
 async function toggleSelect(path) {
+  if (isScanBusy()) {
+    setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
+    return;
+  }
   const it = state.items.find((i) => i.path === path);
   if (!it) return;
   if (isLocked(it)) {
@@ -1924,6 +1961,10 @@ async function waitForPermission() {
 }
 
 async function emptyTrashFlow() {
+  if (isScanBusy()) {
+    setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
+    return;
+  }
   if (!state.trash) await loadTrashInfo();
   const t = state.trash;
   if (!t || !t.exact) {
@@ -1960,6 +2001,10 @@ async function emptyTrashFlow() {
 
 async function trashPaths(paths) {
   if (!paths.length) return;
+  if (isScanBusy()) {
+    setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
+    return;
+  }
   const size = state.items
     .filter((i) => paths.includes(i.path))
     .reduce((s, i) => s + i.sizeBytes, 0);
@@ -2031,6 +2076,12 @@ function applyState(data) {
   state.running = !!data.running;
   state.status = data.status || "";
   state.progress = data.progress || 0;
+  state.scanActive = !!data.scanActive;
+  state.scanMode = data.scanMode || "";
+  state.scanProgress = Number(data.scanProgress) || 0;
+  state.scanPercent = Number(data.scanPercent) || 0;
+  state.scanStatus = data.scanStatus || "";
+  state.scanCanceled = state.scanActive && /正在中断扫描/.test(state.scanStatus || "");
   state.pending = data.pending || null;
   state.hasCache = !!data.hasCache;
   // Finder 服务带来的焦点应用（原生持有，可能出现在任意一次状态刷新里）
@@ -2114,19 +2165,7 @@ async function pull() {
 
 async function switchMode(mode) {
   if (mode === state.mode) return;
-  if ((state.batchActive || state.running) && mode !== "home") {
-    setResult(state.batchActive
-      ? "全部重扫进行中，请等待当前批次完成后再切换分区"
-      : "当前分区扫描中，请等待扫描完成后再切换", true);
-    const tabs = el("mode-tabs");
-    if (tabs) {
-      tabs.classList.remove("shake");
-      void tabs.offsetWidth;
-      tabs.classList.add("shake");
-      setTimeout(() => tabs.classList.remove("shake"), 520);
-    }
-    return;
-  }
+  // 扫描中允许切换分区查看；页面内的清理/卸载/全选等操作项会置灰禁用
   const res = await fetch("/api/mode", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -2142,6 +2181,10 @@ async function switchMode(mode) {
 }
 
 async function scan() {
+  if (isScanBusy()) {
+    setResult("扫描进行中，可先等待完成或点「中断扫描」", true);
+    return;
+  }
   state.selection.clear();
   state.inspecting = null;
   state.autoSelectedFor = null;
@@ -2159,7 +2202,7 @@ function schedule() {
   setTimeout(async () => {
     await pull();
     schedule();
-  }, state.running ? 600 : 4000);
+  }, isScanBusy() ? 600 : 4000);
 }
 
 /* ---------------- 绑定 ---------------- */
@@ -2171,6 +2214,44 @@ el("search").addEventListener("input", (e) => {
 
 el("rescan").onclick = scan;
 el("scan-all").onclick = scanAll;
+
+el("stop-scan").onclick = async () => {
+  if (!isScanBusy() || state.scanCanceled) return;
+  const ok = await askConfirm({
+    title: "中断当前扫描？",
+    body: (state.batchActive
+      ? "五个分区的「全部重扫」会立即停止。"
+      : "当前正在进行的扫描会立即停止。") +
+      "本轮尚未完成的扫描结果不会保存，界面会恢复显示上次的扫描结果。",
+    okLabel: "中断扫描",
+  });
+  if (!ok) return;
+  const res = await fetch("/api/scan/stop", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!data || data.ok === false) {
+    setResult(data && data.error ? data.error : "中断失败", true);
+    return;
+  }
+  setResult(data.stopped ? "正在中断扫描…" : "当前没有进行中的扫描", !data.stopped);
+  await pull();
+};
+
+// 扫描期间：允许切换页签/视图/筛选/打开详情，其余操作按钮统一拦截并置灰。
+document.addEventListener("click", (e) => {
+  if (!isScanBusy()) return;
+  const btn = e.target.closest ? e.target.closest("button") : null;
+  if (!btn) return;
+  if (btn.closest("#mode-tabs") || btn.closest("#view-tabs") || btn.closest("#map-group") ||
+      btn.id === "stop-scan" || btn.id === "close-detail" || btn.dataset.open) return;
+  if (btn.closest("#modal")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
+}, true);
 
 el("clear-recent").onclick = async () => {
   const ok = await askConfirm({
@@ -2338,6 +2419,12 @@ wireWindowDrag();
 
 // 原生检测到废纸篓变化时回调，立刻刷新出提示条
 window.__onPending = function () {
+  pull();
+};
+
+// 原生完成中断收尾后回调：提示并刷新为上次扫描结果
+window.__scanStopped = function () {
+  setResult("已中断扫描，已恢复上次扫描结果", false);
   pull();
 };
 
