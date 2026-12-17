@@ -79,6 +79,9 @@
 - (void)checkForUpdates:(id)sender;
 - (void)focusUninstallForAppAtPath:(NSString *)path;
 - (BOOL)isAllowedPath:(NSString *)path;
+- (BOOL)isSelfApplicationPath:(NSString *)path;
+- (BOOL)isTrustedScannedPath:(NSString *)path;
+- (BOOL)isTrustedTrashOriginalPath:(NSString *)path;
 - (NSString *)appendTrashBatch:(NSArray *)items mode:(NSString *)mode;
 - (void)handleTrashInfo:(NSNumber *)ident;
 - (void)handleEmptyTrash:(NSNumber *)ident;

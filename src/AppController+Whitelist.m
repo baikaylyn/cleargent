@@ -63,7 +63,10 @@
 
 - (BOOL)isWhitelistablePath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    if ([self isSelfApplicationPath:path]) return NO;
     if (![self isAllowedPath:path]) return NO;
+    // 只要确实是当前扫描结果里的条目（含已知隐藏缓存、大文件等），都允许加入白名单。
+    if ([self isTrustedScannedPath:path]) return YES;
     NSString *real = ACCanonicalTempPath(path);
     NSString *base = ACCanonicalTempPath([[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
                       stringByResolvingSymlinksInPath]);

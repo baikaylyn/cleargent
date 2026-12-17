@@ -143,7 +143,8 @@
                                      @"error": @"记录缺少路径"}];
                 continue;
             }
-            if (![self isAllowedPath:original]) {
+            if (![self isAllowedPath:original] &&
+                ![self isTrustedTrashOriginalPath:original]) {
                 [results addObject:@{@"path": original, @"ok": @NO,
                                      @"error": @"原路径不在允许范围内"}];
                 continue;
@@ -203,9 +204,40 @@
 
 /* ---------------- 删除 ---------------- */
 
+// 绝不把 ClearGent 自己移进废纸篓（包括同 bundle id 的副本）
+- (BOOL)isSelfApplicationPath:(NSString *)path {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *real = ACCanonicalTempPath(path);
+    NSString *selfPath = ACCanonicalTempPath([[NSBundle mainBundle] bundlePath]);
+    if ([real isEqualToString:selfPath]) return YES;
+    if (![real.lowercaseString hasSuffix:@".app"]) return NO;
+    NSDictionary *info = ACReadAppInfo(real);
+    NSString *bid = info[@"CFBundleIdentifier"];
+    return [bid isKindOfClass:[NSString class]] &&
+           [bid isEqualToString:[[NSBundle mainBundle] bundleIdentifier]];
+}
+
+// 路径来自各分区扫描器真实产出（缓存/残留/卸载/隐私/大文件）时直接信任。
+// 扫描器负责业务安全筛选；原生护栏不再用一套更窄的目录规则把已展示的条目挡回去，
+// 例如内容识别出的 /private/tmp/mg-speed、大文件页的目录/隐藏项/资源包、隐私页的 .zsh_history。
+- (BOOL)isTrustedScannedPath:(NSString *)path {
+    NSArray *states = @[
+        self.orphanState ?: @{}, self.junkState ?: @{}, self.uninstallState ?: @{},
+        self.usageState ?: @{}, self.largeState ?: @{}, self.state ?: @{},
+    ];
+    return ACPathMatchesStateItems(path, states);
+}
+
+// 撤销时原路径已不在当前结果里，允许恢复历史清理日志里记录过的原路径。
+- (BOOL)isTrustedTrashOriginalPath:(NSString *)path {
+    return ACPathMatchesTrashLog(path, [self readTrashLog]);
+}
+
 - (BOOL)isAllowedPath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
     NSString *real = ACCanonicalTempPath(path);
+    if ([self isSelfApplicationPath:real]) return NO;
+    if ([self isTrustedScannedPath:real]) return YES;
     NSString *home = ACCanonicalTempPath(NSHomeDirectory());
     NSString *base = ACCanonicalTempPath([[home stringByAppendingPathComponent:@"Library"]
                       stringByResolvingSymlinksInPath]);

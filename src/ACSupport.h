@@ -27,6 +27,8 @@ BOOL ACTmpChildNameAllowed(NSString *name);
 /// 规范化路径里的 /private/tmp 别名：Foundation 对“存在/不存在”的路径解析结果不一致
 /// （已存在时会变成 /tmp，缺失时保留 /private/tmp），这里统一收敛为 /tmp，便于白名单与撤销校验。
 NSString *ACCanonicalTempPath(NSString *path);
+BOOL ACPathMatchesStateItems(NSString *path, NSArray *states);
+BOOL ACPathMatchesTrashLog(NSString *path, NSArray *batches);
 
 /// 读一个 .app 的 Info.plist。macOS 原生应用在 Contents/ 下；App Store 装的
 /// iPhone / iPad 应用是扁平「包裹式」包，Info.plist 在包根或 Wrapper/WrappedBundle 里。

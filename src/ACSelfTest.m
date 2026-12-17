@@ -176,6 +176,23 @@ int ACRunSelfTest(NSString *sheetPath) {
         AC_CHECK(!ACTmpChildNameAllowed(@".wine-501"), "拒绝隐藏目录");
         AC_CHECK(!ACTmpChildNameAllowed(@"random-other.txt"), "拒绝无关临时文件");
 
+        // 6) 扫描器已列出的路径必须被原生护栏信任（含 /tmp 别名、卸载 residuals）
+        NSArray *states = @[
+            @{@"items": @[@{@"path": @"/private/tmp/mg-speed"}]},
+            @{@"items": @[@{@"path": @"/Users/x/Downloads/foo.app"},
+                          @{@"path": @"/Users/x/.zsh_history"}]},
+            @{@"items": @[@{@"path": @"/Applications/A.app",
+                            @"residuals": @[@{@"path": @"/Users/x/Library/Prefs/a.plist"}]}]},
+        ];
+        AC_CHECK(ACPathMatchesStateItems(@"/tmp/mg-speed", states), "信任缓存扫描条目（/tmp 别名）");
+        AC_CHECK(ACPathMatchesStateItems(@"/Users/x/Downloads/foo.app", states), "信任大文件 .app 条目");
+        AC_CHECK(ACPathMatchesStateItems(@"/Users/x/.zsh_history", states), "信任隐私扫描隐藏文件");
+        AC_CHECK(ACPathMatchesStateItems(@"/Users/x/Library/Prefs/a.plist", states), "信任卸载 residuals 路径");
+        AC_CHECK(!ACPathMatchesStateItems(@"/Users/x/Documents/other", states), "不信任未列出的路径");
+        NSArray *log = @[@{@"items": @[@{@"original": @"/private/tmp/mg-speed"}]}];
+        AC_CHECK(ACPathMatchesTrashLog(@"/tmp/mg-speed", log), "撤销信任清理记录原路径");
+        AC_CHECK(!ACPathMatchesTrashLog(@"/Users/x/Documents/other", log), "撤销不信任伪装路径");
+
         printf("== %s：%d 项失败 ==\n", failures == 0 ? "通过" : "失败", failures);
         return failures == 0 ? 0 : 1;
     }

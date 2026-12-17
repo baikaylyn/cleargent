@@ -28,6 +28,51 @@ NSString *ACCanonicalTempPath(NSString *path) {
     return p;
 }
 
+// 路径是否属于各扫描状态实际列出的条目（items[].path 或卸载 residuals[].path）
+BOOL ACPathMatchesStateItems(NSString *path, NSArray *states) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *target = ACCanonicalTempPath(path);
+    for (NSDictionary *st in states) {
+        if (![st isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *items = st[@"items"];
+        if (![items isKindOfClass:[NSArray class]]) continue;
+        for (NSDictionary *it in items) {
+            if (![it isKindOfClass:[NSDictionary class]]) continue;
+            NSString *ip = it[@"path"];
+            if ([ip isKindOfClass:[NSString class]] &&
+                [ACCanonicalTempPath(ip) isEqualToString:target]) return YES;
+            NSArray *residuals = it[@"residuals"];
+            if ([residuals isKindOfClass:[NSArray class]]) {
+                for (NSDictionary *r in residuals) {
+                    if (![r isKindOfClass:[NSDictionary class]]) continue;
+                    NSString *rp = r[@"path"];
+                    if ([rp isKindOfClass:[NSString class]] &&
+                        [ACCanonicalTempPath(rp) isEqualToString:target]) return YES;
+                }
+            }
+        }
+    }
+    return NO;
+}
+
+// 路径是否曾出现在清理记录的原路径里（撤销时用）
+BOOL ACPathMatchesTrashLog(NSString *path, NSArray *batches) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *target = ACCanonicalTempPath(path);
+    for (NSDictionary *batch in batches) {
+        if (![batch isKindOfClass:[NSDictionary class]]) continue;
+        NSArray *items = batch[@"items"];
+        if (![items isKindOfClass:[NSArray class]]) continue;
+        for (NSDictionary *entry in items) {
+            if (![entry isKindOfClass:[NSDictionary class]]) continue;
+            NSString *original = entry[@"original"];
+            if ([original isKindOfClass:[NSString class]] &&
+                [ACCanonicalTempPath(original) isEqualToString:target]) return YES;
+        }
+    }
+    return NO;
+}
+
 BOOL ACTmpChildNameAllowed(NSString *name) {
     if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
     if ([name hasPrefix:@"."]) return NO;
@@ -38,7 +83,7 @@ BOOL ACTmpChildNameAllowed(NSString *name) {
         @"tmp-mount-", @".sboxlib_", @".wine-", @"EditorSdk_",
     ];
     for (NSString *p in skipPrefixes) {
-        if ([low hasPrefix:p]) return NO;
+        if ([low hasPrefix:p.lowercaseString]) return NO;
     }
     // 旧安装包 / 解包残渣（与 junk.py TMP_PREFIXES 一致）
     NSArray<NSString *> *installerPrefixes = @[

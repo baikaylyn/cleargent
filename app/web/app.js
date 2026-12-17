@@ -877,7 +877,7 @@ function renderDetail() {
 
     <div class="detail-actions">
       <button id="reveal-btn">在 Finder 中显示</button>
-      ${isUsage() ? "" : '<button class="ghost" id="whitelist-one">加入白名单</button>'}
+      ${isJunk() ? '<button class="ghost" id="whitelist-one">加入白名单</button>' : ""}
       ${locked ? `
         <button class="danger" id="unlock-one">解锁后可删除</button>
         <span class="hint">默认锁定：${esc(it.kind || "建议保留")}；解锁并确认风险后可移到废纸篓</span>
