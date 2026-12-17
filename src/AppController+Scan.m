@@ -33,10 +33,12 @@
     }
 
     self.scanMode = mode;
-    // 静默扫描（自动收尾、主页「全部重扫」）不改界面上正在看的模式
+    // 静默扫描（自动收尾、主页「全部重扫」）只更新被扫描分区的状态，
+    // 绝不能把当前正在查看的分区改成 running/清空 items，否则界面会永久停在“正在扫描…”。
+    NSMutableDictionary *target = [self stateForMode:mode];
     if (!self.quietScan) {
         self.mode = mode;
-        self.state = [self stateForMode:mode];
+        self.state = target;
     }
 
     self.statePath = [NSTemporaryDirectory()
@@ -77,16 +79,17 @@
     }
 
     self.scanTask = task;
-    self.state[@"running"] = @YES;
-    self.state[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
+    target[@"running"] = @YES;
+    target[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
         : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…"
         : ([mode isEqualToString:@"large"]
            ? (quick ? @"正在统计常用目录体积…" : @"正在统计主目录体积…")
            : @"正在扫描…"));
-    self.state[@"progress"] = @0;
-    self.state[@"items"] = @[];
-    self.state[@"count"] = @0;
-    self.state[@"error"] = [NSNull null];
+    target[@"progress"] = @0;
+    target[@"items"] = @[];
+    target[@"count"] = @0;
+    target[@"error"] = [NSNull null];
+    if ([self.mode isEqualToString:mode]) self.state = target;
 
     [self startPolling];
     [self updateStatusItem];   // 扫描一开始，状态项图标就该出现那道掠过的细线

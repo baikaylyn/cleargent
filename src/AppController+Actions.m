@@ -178,6 +178,11 @@
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            if (restored > 0) {
+                self.state[@"status"] = [NSString stringWithFormat:
+                    @"已恢复 %ld 项 · 点「重新扫描」刷新列表", (long)restored];
+            }
+            [self refreshTrashState];
             [self reply:ident payload:@{
                 @"ok": @(restored > 0),
                 @"restored": @(restored),
@@ -314,14 +319,16 @@
         }
     }
 
+    NSString *activeMode = self.mode ?: @"orphan";
+    self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        NSDictionary *out = [self trashPathsSync:paths
-                                            mode:self.scanMode ?: self.mode ?: @"orphan"];
+        NSDictionary *out = [self trashPathsSync:paths mode:activeMode];
         NSArray *results = out[@"results"];
         NSArray *removed = out[@"removed"];
         NSNumber *batchId = out[@"batchId"];
 
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
             if (removed.count) {
                 NSMutableArray *kept = [NSMutableArray array];
                 for (NSDictionary *item in self.state[@"items"]) {
@@ -329,9 +336,11 @@
                 }
                 self.state[@"items"] = kept;
                 self.state[@"count"] = @(kept.count);
+                self.state[@"status"] = [NSString stringWithFormat:
+                    @"列表已更新 · 剩 %ld 项", (long)kept.count];
                 // 自己删的东西不该再弹「刚被删除」提示
                 [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
-                [self saveScanCacheForMode:self.scanMode ?: self.mode ?: @"orphan"];
+                [self saveScanCacheForMode:activeMode];
             }
             [self reply:ident payload:@{@"ok": @YES,
                                         @"results": results,
@@ -466,11 +475,13 @@
     }
 
     NSString *quitBid = realBid;
+    self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         [self quitApplicationWithBundleId:quitBid];
         NSDictionary *out = [self trashPathsSync:paths mode:@"uninstall"];
         NSArray *removed = out[@"removed"];
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
             if ([removed containsObject:appPath]) {
                 NSMutableArray *kept = [NSMutableArray array];
                 for (NSDictionary *item in self.uninstallState[@"items"]) {
@@ -478,6 +489,8 @@
                 }
                 self.uninstallState[@"items"] = kept;
                 self.uninstallState[@"count"] = @(kept.count);
+                self.uninstallState[@"status"] = [NSString stringWithFormat:
+                    @"列表已更新 · 剩 %ld 个应用", (long)kept.count];
                 [[NSFileManager defaultManager] removeItemAtPath:PendingPath() error:NULL];
                 [self saveScanCacheForMode:@"uninstall"];
             }
@@ -492,6 +505,11 @@
             [self refreshTrashState];
         });
     });
+}
+
+- (BOOL)isRecentSelfTrash {
+    if (self.selfTrashAt <= 0) return NO;
+    return ([[NSDate date] timeIntervalSince1970] - self.selfTrashAt) < 6.0;
 }
 
 - (void)handleReveal:(NSString *)path ident:(NSNumber *)ident {

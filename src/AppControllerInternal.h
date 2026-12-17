@@ -84,6 +84,7 @@
 - (void)handleEmptyTrash:(NSNumber *)ident;
 - (void)handleUndo:(NSString *)batchId ident:(NSNumber *)ident;
 - (void)focusOrphansForBundleId:(NSString *)bundleId name:(NSString *)name;
+- (BOOL)isRecentSelfTrash;
 - (NSDictionary *)orphanFocusForItems:(NSArray *)items query:(NSDictionary *)query;
 - (void)handleExport:(NSNumber *)ident;
 - (void)handleHistory:(NSNumber *)ident;

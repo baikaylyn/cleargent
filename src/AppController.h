@@ -30,6 +30,7 @@
 @property (nonatomic, strong) NSMutableArray *scanAllQueue;     // 主页「全部重扫」的待跑队列
 @property (nonatomic, strong) NSMutableDictionary<NSString *, NSString *> *iconCache;
 @property (nonatomic, copy) NSString *mode;          // 当前界面模式：orphan / junk / uninstall
+@property (nonatomic, assign) NSTimeInterval selfTrashAt; // 本程序自己往废纸篓移东西的时间（抑制自触发残留扫描）
 @property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式
 @property (nonatomic, strong) NSTask *scanTask;
 @property (nonatomic, strong) NSTimer *pollTimer;

@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.6.2-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.6.4-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
@@ -44,7 +44,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 界面
 
-主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.6.3（build 17）。
+主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.6.4（build 18）。
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 
@@ -71,7 +71,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 下载
 
-到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.3.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.4.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 同一页面还附带宣传与功能演示视频（mp4）。
 

@@ -128,6 +128,12 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
     [self.liveEvents removeAllObjects];
     if (!events.count) return;
 
+    // 本程序自己清理/卸载时刚移入废纸篓的应用，不再触发「刚被删除」残留扫描
+    if ([self isRecentSelfTrash]) {
+        [self refreshTrashState];
+        return;
+    }
+
     // 事件按时间顺序返回，取最后一个真正的 .app
     NSString *candidate = nil;
     for (NSString *path in events) {
@@ -186,6 +192,9 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
     NSData *data = [NSData dataWithContentsOfFile:path];
     [[NSFileManager defaultManager] removeItemAtPath:path error:NULL];
     if (!data.length) return;
+
+    // 本程序自己移入废纸篓产生的临时事件文件：丢弃，不后台重扫
+    if ([self isRecentSelfTrash]) return;
 
     id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![obj isKindOfClass:[NSDictionary class]]) return;

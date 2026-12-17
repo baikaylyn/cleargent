@@ -116,16 +116,16 @@
 }
 
 - (void)silentlyRefreshJunkIfStale {
-    if (!self.statusItem || self.scanTask.isRunning) return;
+    if (!self.statusItem || [self isScanBusy]) return;
     NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
     if ([[NSDate date] timeIntervalSince1970] - ts < 60) return;
 
-    NSString *keepMode = self.mode ?: @"orphan";
     [self setCleanHeaderText:@"正在刷新缓存…"];
+    // 后台刷新：只更新缓存分区状态，不切走用户当前查看的页签
+    BOOL wasQuiet = self.quietScan;
+    self.quietScan = YES;
     [self startScan:nil mode:@"junk"];
-    // startScan 会把界面切到缓存页；后台刷新不打断用户当前所在的页签
-    self.mode = keepMode;
-    self.state = [self stateForMode:keepMode];
+    self.quietScan = wasQuiet;
 }
 
 - (void)menuRescanJunk:(id)sender {
@@ -149,9 +149,12 @@
     }
 
     NSArray *targets = paths;
+    if ([self isScanBusy]) return;
+    self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         NSDictionary *out = [self trashPathsSync:targets mode:@"junk"];
         dispatch_async(dispatch_get_main_queue(), ^{
+            self.selfTrashAt = [[NSDate date] timeIntervalSince1970];
             NSMutableArray *kept = [NSMutableArray array];
             for (NSDictionary *it in self.junkState[@"items"]) {
                 if (![out[@"removed"] containsObject:it[@"path"]]) [kept addObject:it];
