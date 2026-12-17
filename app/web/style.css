@@ -2134,6 +2134,8 @@ body[data-mode="home"] { --accent: #37d3c0; --accent-2: #4f8dff; }
   flex-direction: column;
   gap: 16px;
 }
+/* 主页子块保持自然高度，窗口变矮或出现顶部提示条时改为滚动，避免被压缩裁掉顶部内容 */
+.home > * { flex-shrink: 0; }
 
 .home-hero {
   position: relative;

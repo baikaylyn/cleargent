@@ -1221,11 +1221,23 @@ function renderHeader() {
 }
 
 /* 废纸篓事件提示条：由原生在检测到 App 被删除后推送 */
+let bannerAutoTimer = null;
+let bannerAutoKey = "";
+
+function clearBannerAutoDismiss() {
+  if (bannerAutoTimer) {
+    clearTimeout(bannerAutoTimer);
+    bannerAutoTimer = null;
+  }
+  bannerAutoKey = "";
+}
+
 function renderBanner() {
   const box = el("banner");
   const p = state.pending;
 
   if (!p || isJunk() || isUninstall() || isUsage()) {
+    clearBannerAutoDismiss();
     box.classList.remove("on");
     box.innerHTML = "";
     return;
@@ -1270,10 +1282,30 @@ function renderBanner() {
     render();
   };
   el("banner-dismiss").onclick = async () => {
+    clearBannerAutoDismiss();
     await fetch("/api/clearPending", { method: "POST" });
     state.pending = null;
     render();
   };
+  // 确认没有残留时提示条没有可执行动作，8 秒后自动收起，避免长期占位
+  if (none) {
+    const key = (p.bundleId || "") + "|" + (p.name || "");
+    if (bannerAutoKey !== key) {
+      clearBannerAutoDismiss();
+      bannerAutoKey = key;
+      bannerAutoTimer = setTimeout(async () => {
+        bannerAutoTimer = null;
+        if (!state.pending) return;
+        const cur = state.pending;
+        if (((cur.bundleId || "") + "|" + (cur.name || "")) !== key) return;
+        await fetch("/api/clearPending", { method: "POST" });
+        state.pending = null;
+        render();
+      }, 8000);
+    }
+  } else {
+    clearBannerAutoDismiss();
+  }
 }
 
 let lastModeForFx = null;

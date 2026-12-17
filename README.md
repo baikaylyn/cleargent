@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.6.7-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.6.8-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
