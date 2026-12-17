@@ -136,7 +136,7 @@
     if (gBackgroundMode) {
         NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
         NSInteger rules = [self.junkState[@"rulesVersion"] integerValue];
-        if ([[NSDate date] timeIntervalSince1970] - ts > 6 * 3600 || rules != 2) {
+        if ([[NSDate date] timeIntervalSince1970] - ts > 6 * 3600 || rules != 4) {
             [self startScan:nil mode:@"junk"];
             // startScan 会切界面模式，后台实例没有窗口，切回去避免下次开窗默认停在缓存页
             self.mode = @"orphan";

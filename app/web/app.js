@@ -148,6 +148,15 @@ function selectAllTargets() {
   return filtered().filter((it) => it.risk === "safe");
 }
 
+// 搜索/筛选把条目隐藏后，不该继续保留对隐藏条目的勾选，否则点「移到废纸篓」会误删看不见的项目
+function pruneSelectionToVisible() {
+  if (isUninstall()) return;
+  const alive = new Set(filtered().map((it) => it.path));
+  for (const p of Array.from(state.selection)) {
+    if (!alive.has(p)) state.selection.delete(p);
+  }
+}
+
 function isJunk() {
   return state.mode === "junk";
 }
@@ -306,12 +315,14 @@ function renderFilters() {
   el("risk-filters").querySelectorAll(".filter").forEach((n) => {
     n.onclick = () => {
       state.riskFilter = n.dataset.risk || null;
+      pruneSelectionToVisible();
       render();
     };
   });
   el("loc-filters").querySelectorAll(".filter").forEach((n) => {
     n.onclick = () => {
       state.locFilter = n.dataset.loc || null;
+      pruneSelectionToVisible();
       render();
     };
   });
@@ -1547,6 +1558,7 @@ function filterMapGroup(key) {
   } else {
     return;
   }
+  pruneSelectionToVisible();
   render();
 }
 
@@ -2137,6 +2149,7 @@ function applyState(data) {
         if (it.defaultSelect) state.selection.add(it.path);
       }
       state.autoSelectedFor = sig;
+      pruneSelectionToVisible();
     }
   }
 
@@ -2209,6 +2222,7 @@ function schedule() {
 
 el("search").addEventListener("input", (e) => {
   state.query = e.target.value;
+  pruneSelectionToVisible();
   render();
 });
 
@@ -2351,7 +2365,10 @@ el("undo-last").onclick = async () => {
     setResult(`已恢复 ${data.restored} 项，重新扫描后可再次看到`, false);
     state.lastBatchId = null;
   } else {
-    setResult(data.error || "撤销失败", true);
+    const firstErr = Array.isArray(data.results) && data.results.length
+      ? (data.results.find((r) => r && !r.ok && r.error) || {}).error
+      : "";
+    setResult(firstErr || data.error || "撤销失败", true);
   }
   await pull();
   render();

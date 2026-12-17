@@ -19,6 +19,15 @@ NSString *TrashLogPath(void);
 NSString *TrashHistoryPath(void);
 NSString *MimeForPath(NSString *path);
 
+/// 临时目录（$TMPDIR 与 /private/tmp）直接子级名字是否属于 ClearGent 可清理的范围：
+/// 旧安装包残渣前缀 + 视频/图片生成中间产物（抓帧、抓图 profile、静音视频、构建/测试目录）。
+/// 与 app/junk.py 的 TMP_PREFIXES / _tmp_skip / _tmp_name_hint 保持一致；IPC、锁、隐藏项一律拒绝。
+BOOL ACTmpChildNameAllowed(NSString *name);
+
+/// 规范化路径里的 /private/tmp 别名：Foundation 对“存在/不存在”的路径解析结果不一致
+/// （已存在时会变成 /tmp，缺失时保留 /private/tmp），这里统一收敛为 /tmp，便于白名单与撤销校验。
+NSString *ACCanonicalTempPath(NSString *path);
+
 /// 读一个 .app 的 Info.plist。macOS 原生应用在 Contents/ 下；App Store 装的
 /// iPhone / iPad 应用是扁平「包裹式」包，Info.plist 在包根或 Wrapper/WrappedBundle 里。
 /// 读不到返回 nil。

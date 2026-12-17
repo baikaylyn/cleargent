@@ -16,6 +16,20 @@
     return total > 0 ? Math.max(0, Math.round((v / total) * 100)) : 0;
   }
 
+  // 分组卡片百分比按最大余数法分配，保证一组加起来正好 100%，不出现 101%/102%
+  function groupShares(gs, total) {
+    const raw = gs.map((g) => (total > 0 ? (g.v / total) * 100 : 0));
+    const out = raw.map((v) => Math.floor(v));
+    let remain = 100 - out.reduce((a, b) => a + b, 0);
+    const order = raw
+      .map((v, i) => ({ i, frac: v - Math.floor(v) }))
+      .sort((a, b) => b.frac - a.frac || a.i - b.i);
+    for (let k = 0; remain > 0 && order.length; k++, remain--) {
+      out[order[k % order.length].i]++;
+    }
+    return out;
+  }
+
   function clamp(n, min, max) {
     return Math.max(min, Math.min(max, n));
   }
@@ -101,10 +115,10 @@
       </div>`;
   }
 
-  function groupCardHtml(g, model) {
+  function groupCardHtml(g, model, share) {
     const color = groupColor(g, model);
     const label = groupLabel(g, model);
-    const share = pct(g.v, model.total);
+    if (!Number.isFinite(share)) share = pct(g.v, model.total);
     const canFilter = filterable(g, model);
     const tag = canFilter ? "button" : "div";
     const attrs = canFilter
@@ -173,7 +187,7 @@
     const gs = visualGroups(model.groups);
     return `
       <div class="dfx-feed">
-        <section class="dfx-group-grid">${gs.map((g) => groupCardHtml(g, model)).join("")}</section>
+        <section class="dfx-group-grid">${(() => { const shares = groupShares(gs, model.total); return gs.map((g, i) => groupCardHtml(g, model, shares[i])).join(""); })()}</section>
         ${rankHtml(model, 22)}
       </div>`;
   }

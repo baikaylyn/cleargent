@@ -204,5 +204,79 @@ class TestCookiesLocation(unittest.TestCase):
             self.assertEqual(idents, ["com.example.app"])
 
 
+class TestTmpIntermediateRules(unittest.TestCase):
+    """临时目录视频/图片生成中间产物识别规则（app/junk.py）。"""
+
+    def test_project_attribution(self):
+        self.assertEqual(junk._tmp_project("mg-tour-frames"), "MonitorGent")
+        self.assertEqual(junk._tmp_project("mgd-frames"), "MonitorGent")
+        self.assertEqual(junk._tmp_project("cg-update-v2-build"), "ClearGent")
+        self.assertEqual(junk._tmp_project("exg-promo-frames"), "ExamGent")
+        self.assertEqual(junk._tmp_project("fg-frames"), "FileGent")
+        self.assertEqual(junk._tmp_project("hg-promo-frames"), "HolderGent")
+        self.assertEqual(junk._tmp_project("ucg-promo-frames"), "UcGent")
+        self.assertEqual(junk._tmp_project("probe2-profile-9421"), "")
+
+    def test_skip_names(self):
+        for bad in (".wine-501", "aha_sbox_ipc_160a6_x", "workbuddy-sandbox-x.lock",
+                    "WorkBuddy_abc.sock", "com.apple.launchd.abc", "tmp-mount-x",
+                    ".sboxlib_deadbeef", "EditorSdk_abc.sock"):
+            self.assertTrue(junk._tmp_skip(bad), bad)
+        for ok in ("mg-tour-frames", "mg-promo-profile-9333",
+                   "mg-light-720-silent.mp4", "mg-update-build"):
+            self.assertFalse(junk._tmp_skip(ok), ok)
+
+    def test_name_hints(self):
+        self.assertEqual(junk._tmp_name_hint("cg-frames"), "frames")
+        self.assertEqual(junk._tmp_name_hint("mg-frames720"), "frames")
+        self.assertEqual(junk._tmp_name_hint("cg-720"), "frames")
+        self.assertEqual(junk._tmp_name_hint("mg-promo-profile-9333"), "profile")
+        self.assertEqual(junk._tmp_name_hint("mg-promo-profile"), "profile")
+        self.assertEqual(junk._tmp_name_hint("mg-light-720-silent.mp4"), "silent")
+        self.assertEqual(junk._tmp_name_hint("mg-update-build"), "build")
+        self.assertEqual(junk._tmp_name_hint("mg-regression-test2"), "build")
+        self.assertIsNone(junk._tmp_name_hint("random-other.txt"))
+
+    def test_looks_like_frames(self):
+        names = ["f%05d.jpg" % i for i in range(30)]
+        self.assertEqual(junk._looks_like_frames(names), 30)
+        mixed = names + ["notes.txt"] * 5 + ["config.json"] * 5
+        self.assertEqual(junk._looks_like_frames(mixed), 30)  # 30/40 = 75% 图片
+        self.assertEqual(junk._looks_like_frames(["a.jpg", "b.txt"]), 0)
+
+    def test_strict_frames(self):
+        names = ["s%05d.jpg" % i for i in range(300)]
+        self.assertEqual(junk._looks_like_strict_frames(names), 300)
+        self.assertEqual(junk._looks_like_strict_frames(names[:299]), 0)
+        self.assertEqual(junk._looks_like_strict_frames(
+            ["s%05d.jpg" % i for i in range(280)] + ["x.txt"] * 40), 0)
+
+    def test_chromium_profile_markers(self):
+        self.assertTrue(junk._looks_like_chromium_profile(
+            ["Default", "component_crx_cache", "ChromeFeatureState"]))
+        self.assertTrue(junk._looks_like_chromium_profile(["Default", "Local State"]))
+        self.assertFalse(junk._looks_like_chromium_profile(["Default", "notes.txt"]))
+        self.assertFalse(junk._looks_like_chromium_profile([]))
+
+    def test_path_in_use(self):
+        self.assertTrue(junk._path_in_use("/private/tmp/a", None))
+        self.assertTrue(junk._path_in_use(
+            "/private/tmp/a", ["/private/tmp/a/Default/Cookies"]))
+        self.assertTrue(junk._path_in_use("/private/tmp/a", ["/private/tmp/a"]))
+        self.assertFalse(junk._path_in_use(
+            "/private/tmp/a", ["/private/tmp/ab/Default/Cookies"]))
+
+    def test_whitelist_accepts_tmp_alias(self):
+        self.assertTrue(junk._whitelisted(
+            "/private/tmp/cleargent-qa-profile-1",
+            ["/tmp/cleargent-qa-profile-1"]))
+        self.assertTrue(junk._whitelisted(
+            "/tmp/cleargent-qa-profile-1/Default",
+            ["/private/tmp/cleargent-qa-profile-1"]))
+        self.assertFalse(junk._whitelisted(
+            "/private/tmp/cleargent-qa-profile-2",
+            ["/tmp/cleargent-qa-profile-1"]))
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

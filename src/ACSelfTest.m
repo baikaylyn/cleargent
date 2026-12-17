@@ -13,6 +13,7 @@
 #import "ACMenuHeaderView.h"
 #import "ACSparklineView.h"
 #import "ACFormat.h"
+#import "ACSupport.h"
 #import "ACSelfTest.h"
 
 #pragma mark - 期 0 自检（只读、离屏、不弹窗）
@@ -163,6 +164,17 @@ int ACRunSelfTest(NSString *sheetPath) {
             BOOL wrote = [png writeToFile:sheetPath atomically:YES];
             AC_CHECK(wrote, "金标画板写盘成功");
         }
+
+        // 5) 临时目录路径放行口径（与 app/junk.py 的 _scan_tmp 保持一致）
+        AC_CHECK(ACTmpChildNameAllowed(@"mg-tour-frames"), "放行抓帧目录 *-frames");
+        AC_CHECK(ACTmpChildNameAllowed(@"cleargent-qa-frames"), "放行带前缀的 *-frames 目录");
+        AC_CHECK(ACTmpChildNameAllowed(@"mg-promo-profile-9333"), "放行抓图 profile *-profile-*");
+        AC_CHECK(ACTmpChildNameAllowed(@"mg-light-720-silent.mp4"), "放行静音中间视频 *-silent.mp4");
+        AC_CHECK(ACTmpChildNameAllowed(@"pip-unpack-abc"), "放行旧安装包残渣前缀");
+        AC_CHECK(!ACTmpChildNameAllowed(@"aha_sbox_ipc_160a6_x"), "拒绝 IPC 目录");
+        AC_CHECK(!ACTmpChildNameAllowed(@"workbuddy-sandbox-center-x.lock"), "拒绝锁文件");
+        AC_CHECK(!ACTmpChildNameAllowed(@".wine-501"), "拒绝隐藏目录");
+        AC_CHECK(!ACTmpChildNameAllowed(@"random-other.txt"), "拒绝无关临时文件");
 
         printf("== %s：%d 项失败 ==\n", failures == 0 ? "通过" : "失败", failures);
         return failures == 0 ? 0 : 1;

@@ -64,10 +64,28 @@
 - (BOOL)isWhitelistablePath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
     if (![self isAllowedPath:path]) return NO;
-    NSString *base = [[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
-                      stringByResolvingSymlinksInPath];
-    NSString *real = [path stringByResolvingSymlinksInPath];
-    return real.length > base.length + 1 && ![real isEqualToString:base];
+    NSString *real = ACCanonicalTempPath(path);
+    NSString *base = ACCanonicalTempPath([[NSHomeDirectory() stringByAppendingPathComponent:@"Library"]
+                      stringByResolvingSymlinksInPath]);
+    if (real.length > base.length + 1 && ![real isEqualToString:base]) return YES;
+
+    // 1.6.5 起缓存扫描也会列出 $TMPDIR 与 /private/tmp 的直接子级；
+    // isAllowedPath 已校验过命名口径、跳过列表与当前用户归属，这里放行这些临时子级。
+    NSMutableArray<NSString *> *tmpRoots = [NSMutableArray array];
+    NSString *tmpEnv = [NSProcessInfo processInfo].environment[@"TMPDIR"];
+    if (tmpEnv.length) {
+        NSString *r = ACCanonicalTempPath(tmpEnv);
+        if (r.length && ![tmpRoots containsObject:r]) [tmpRoots addObject:r];
+    }
+    NSString *shared = ACCanonicalTempPath(@"/private/tmp");
+    if (shared.length && ![tmpRoots containsObject:shared]) [tmpRoots addObject:shared];
+    for (NSString *root in tmpRoots) {
+        NSString *prefix = [root stringByAppendingString:@"/"];
+        if (![real hasPrefix:prefix]) continue;
+        NSString *rest = [real substringFromIndex:prefix.length];
+        if (rest.length > 0 && ![rest containsString:@"/"]) return YES;
+    }
+    return NO;
 }
 
 @end

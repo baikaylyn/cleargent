@@ -71,7 +71,7 @@
             [self reply:ident payload:@{@"ok": @NO, @"error": @"路径不在允许范围内"}];
             return;
         }
-        NSString *real = [path stringByResolvingSymlinksInPath];
+        NSString *real = ACCanonicalTempPath(path);
         if (![list containsObject:real]) [list addObject:real];
         [self writeWhitelist:list];
 
@@ -79,7 +79,13 @@
         for (NSMutableDictionary *st in @[self.orphanState, self.junkState]) {
             NSMutableArray *kept = [NSMutableArray array];
             for (NSDictionary *item in st[@"items"]) {
-                if (![item[@"path"] isEqualToString:real]) [kept addObject:item];
+                NSString *ip = item[@"path"];
+                NSString *ireal = [ip isKindOfClass:[NSString class]]
+                    ? ACCanonicalTempPath(ip) : ip;
+                if (![ip isKindOfClass:[NSString class]]
+                    || (![ip isEqualToString:real] && ![ireal isEqualToString:real])) {
+                    [kept addObject:item];
+                }
             }
             st[@"items"] = kept;
             st[@"count"] = @(kept.count);
@@ -175,6 +181,8 @@
             batch[@"undoneCount"] = @(restored);
             log[index] = batch;
             [self writeTrashLog:log];
+        } else {
+            DiagLog(@"撤销失败（批次 %@）：%@", batchId, results);
         }
 
         dispatch_async(dispatch_get_main_queue(), ^{
@@ -197,10 +205,10 @@
 
 - (BOOL)isAllowedPath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
-    NSString *real = [path stringByResolvingSymlinksInPath];
-    NSString *home = [NSHomeDirectory() stringByResolvingSymlinksInPath];
-    NSString *base = [[home stringByAppendingPathComponent:@"Library"]
-                      stringByResolvingSymlinksInPath];
+    NSString *real = ACCanonicalTempPath(path);
+    NSString *home = ACCanonicalTempPath(NSHomeDirectory());
+    NSString *base = ACCanonicalTempPath([[home stringByAppendingPathComponent:@"Library"]
+                      stringByResolvingSymlinksInPath]);
     if ([real hasPrefix:[base stringByAppendingString:@"/"]]) return YES;
 
     // 缓存扫描器（junk.py HOME_HIDDEN_CACHES）会列出主目录下的隐藏缓存目录，
@@ -215,34 +223,40 @@
         @".cache/huggingface",
     ];
     for (NSString *rel in knownHiddenCaches) {
-        NSString *root = [[home stringByAppendingPathComponent:rel]
-                          stringByResolvingSymlinksInPath];
+        NSString *root = ACCanonicalTempPath([[home stringByAppendingPathComponent:rel]
+                          stringByResolvingSymlinksInPath]);
         if ([real isEqualToString:root] ||
             [real hasPrefix:[root stringByAppendingString:@"/"]]) {
             return YES;
         }
     }
 
-    // 临时目录扫描器（junk.py _scan_tmp）只列 $TMPDIR 下直接子级、
-    // 且命中安装包前缀、超过 1 天的目录（pip-unpack-* / com.microsoft.* 等）。
-    // $TMPDIR 实际在 /private/var/folders/...，位于 home 之外，单独按同样口径放行。
+    // 临时目录扫描器（junk.py _scan_tmp）会列出 $TMPDIR 和 /private/tmp 的直接子级：
+    // 旧安装包残渣（pip-unpack-* 等）以及视频/图片生成中间产物（*-frames、*-720、
+    // *-profile-*、*-silent.mp4、*-build、*-test）。这里按同一命名口径放行，
+    // 并额外确认是当前用户自己的文件、不在 IPC/锁/隐藏项范围内。
+    NSMutableArray<NSString *> *tmpRoots = [NSMutableArray array];
     NSString *tmpEnv = [NSProcessInfo processInfo].environment[@"TMPDIR"];
-    if (tmpEnv.length == 0) tmpEnv = @"/tmp";
-    NSString *realTmp = [tmpEnv stringByResolvingSymlinksInPath];
-    NSString *tmpPrefix = [realTmp stringByAppendingString:@"/"];
-    if ([real hasPrefix:tmpPrefix]) {
-        NSString *rest = [real substringFromIndex:tmpPrefix.length];
-        if (rest.length > 0 && ![rest containsString:@"/"]) {
-            static NSArray<NSString *> *tmpPrefixes;
-            static dispatch_once_t onceToken;
-            dispatch_once(&onceToken, ^{
-                tmpPrefixes = @[@"pip-unpack-", @"pip-build-",
-                                @"pip-install-", @"com.microsoft."];
-            });
-            for (NSString *p in tmpPrefixes) {
-                if ([rest hasPrefix:p]) return YES;
-            }
-        }
+    if (tmpEnv.length) {
+        NSString *resolved = ACCanonicalTempPath(tmpEnv);
+        if (resolved.length) [tmpRoots addObject:resolved];
+    }
+    NSString *sharedTmp = ACCanonicalTempPath(@"/private/tmp");
+    if (sharedTmp.length && ![tmpRoots containsObject:sharedTmp]) {
+        [tmpRoots addObject:sharedTmp];
+    }
+    for (NSString *root in tmpRoots) {
+        NSString *rootPrefix = [root stringByAppendingString:@"/"];
+        if (![real hasPrefix:rootPrefix]) continue;
+        NSString *rest = [real substringFromIndex:rootPrefix.length];
+        if (rest.length == 0 || [rest containsString:@"/"]) continue;
+        if (!ACTmpChildNameAllowed(rest)) continue;
+        // 只允许当前用户自己的临时文件；撤销恢复时原路径可能已不存在，此时按名字放行
+        NSDictionary *attrs = [[NSFileManager defaultManager]
+            attributesOfItemAtPath:real error:NULL];
+        NSNumber *owner = attrs[NSFileOwnerAccountID];
+        if (owner && owner.unsignedIntValue != getuid()) continue;
+        return YES;
     }
 
     // 大文件：$HOME 下的普通文件（其余隐藏目录一律不碰：.ssh / .gnupg / .git 都在里面）。
@@ -595,8 +609,13 @@
         NSString *name = it[@"name"] ?: @"";
         NSString *path = it[@"path"] ?: @"";
         NSString *kind = it[@"kind"] ?: @"";
-        NSString *risk = it[@"risk"] ?: @"";
-        NSString *mode = it[@"mode"] ?: self.mode ?: @"";
+        NSString *riskRaw = it[@"risk"] ?: @"";
+        NSString *modeRaw = it[@"mode"] ?: self.mode ?: @"";
+        NSDictionary *riskNames = @{@"safe": @"可安全清理", @"caution": @"需确认", @"protected": @"建议保留"};
+        NSDictionary *modeNames = @{@"junk": @"缓存", @"orphan": @"残留", @"uninstall": @"卸载",
+                                    @"usage": @"记录", @"large": @"大文件"};
+        NSString *risk = riskNames[riskRaw] ?: riskRaw;
+        NSString *mode = modeNames[modeRaw] ?: modeRaw;
         NSString *desc = it[@"whatItIs"] ?: @"";
         double bytes = [it[@"sizeBytes"] doubleValue];
         NSString *human = HumanSize((unsigned long long)bytes);

@@ -1,5 +1,21 @@
 # 更新日志
 
+## 1.6.5 — 2026-12-17
+
+- 新增：**缓存清理识别「视频/图片生成中间产物」**（`app/junk.py` `_scan_tmp`）。扫描范围从 `$TMPDIR` 扩到 `/private/tmp`（`/tmp` 是其软链），自动列出本地视频渲染 / 抓帧 / 无头浏览器抓图留下的一次性中间产物：
+  - 抓帧目录 `*-frames` / `*-frames720` / `*-720`：名称匹配后再校验目录内容确实是连续帧图片；`/private/tmp` 下名字不匹配但含 ≥300 张严格连续命名帧图的目录也会兜底识别（如 `mg-speed`）
+  - Chromium / Edge 临时抓图 profile `*-profile` / `*-profile-<数字>`：需含 `Default` 且含 `Local State` 或 `component_crx_cache` 等内容特征
+  - 静音中间视频 `*-silent.mp4`（含 `*-720-silent.mp4`）
+  - 构建 / 测试临时目录 `*-build` / `*-test`：只标「需确认」，不默认勾选
+- 每条标出归属项目（`mg`/`mgd`→MonitorGent、`cg`→ClearGent、`exg`→ExamGent、`fg`→FileGent、`hg`→HolderGent、`ucg`→UcGent）、体积、最后修改时间，并写明「可重建的中间产物，不是成片」；沿用废纸篓 + 撤销 + 清理记录
+- 安全门：跳过 `.sock` / `.lock`、`aha_sbox_ipc_*`、`workbuddy-sandbox-*`、`com.apple.launchd.*`、`tmp-mount-*`、`.sboxlib_*`、`.wine-*`、`EditorSdk_*` 以及隐藏项、符号链接和其他用户的文件；只列最新修改时间超过 1 天的条目；扫描候选后统一跑一次 `lsof` 检查占用，被进程占用或无法确认时自动降级为「需确认」且不默认勾选
+- 原生删除 / 撤销护栏 `isAllowedPath:` 同步放行 `/private/tmp` 与 `$TMPDIR` 下符合上述命名口径的当前用户直接子级（新增 `ACTmpChildNameAllowed()`，`--selftest` 补 8 项断言）
+- `junk` 规则版本 `RULES_VERSION` 3→4，并修正 `AppController+Lifecycle.m` 后台缓存版本判断（此前仍写死 `rules != 2`，导致每次后台启动都重扫缓存）
+- 全面交互测试修复：临时目录条目现在可正常「加入白名单」并立即从当前结果移除，重扫也会跳过；统一 `/tmp` 与 `/private/tmp` 路径别名（新增 `ACCanonicalTempPath()`，`junk.py` `_whitelisted` 同步兼容），修掉临时目录条目清理后「撤销上次清理」报「原路径不在允许范围内」的问题
+- 修复搜索/风险/位置筛选把条目隐藏后，隐藏项仍留在勾选集合里、批量「移到废纸篓」可能连带删除的问题；筛选或搜索后自动把选中项裁剪到当前可见列表
+- 修复导出清单 CSV 的「风险」「模式」列输出 `safe`/`junk` 等内部英文值，改为「可安全清理」「缓存」等界面同款中文；撤销失败时直接显示具体原因
+- 修复分布图按位置/按风险分组卡片四舍五入后百分比合计出现 101%/102%，改为最大余数法保证一组恰好 100%；build 20
+
 ## 1.6.4 — 2026-12-17
 
 - 修复卸载应用或清理缓存后，界面又立刻停在「正在扫描…」且一直不结束的问题：后台静默扫描现在只更新被扫描分区的状态，不会再覆盖当前查看页面。

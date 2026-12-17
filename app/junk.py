@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import json
 import os
+import re
+import subprocess
 import time
 from typing import Optional
 
@@ -32,7 +34,7 @@ SIZE_CAP = 120_000                     # 单个目录最多统计这么多文件
 
 # 规则版本：改了扫描规则就 +1，原生侧发现缓存版本不一致会重扫，
 # 避免用户升级后还在看旧规则的列表。
-RULES_VERSION = 3
+RULES_VERSION = 4
 
 WHITELIST_PATH = os.path.join(
     HOME, "Library/Application Support/ClearGent/whitelist.json")
@@ -115,6 +117,37 @@ HOME_HIDDEN_CACHES = [
 TMP_PREFIXES = ("pip-unpack-", "pip-build-", "pip-install-", "com.microsoft.")
 TMP_MIN_AGE_DAYS = 1
 
+# ---------------------------------------------------------------- 视频/图片生成中间产物（/private/tmp）
+#
+# 本地视频渲染 / 抽帧 / 无头浏览器抓图会在 /private/tmp（/tmp 是其软链）留下
+# 大块一次性中间产物：连续帧目录（*-frames、*-720）、Chromium 抓图 profile
+# （*-profile-*）、静音中间视频（*-silent.mp4）、构建/测试目录（*-build、*-test）。
+# 只认当前用户自己的直接子级；IPC / 锁 / 系统目录一律不碰；超过 1 天没改动才列出；
+# 删除前还会用 lsof 确认没有进程占用（占用或无法确认则降级为「需确认」）。
+TMP_SHARED_ROOT = "/private/tmp"
+TMP_SKIP_PREFIXES = (
+    "aha_sbox_ipc_", "workbuddy-sandbox-", "com.apple.launchd.",
+    "tmp-mount-", ".sboxlib_", ".wine-", "EditorSdk_",
+)
+TMP_SKIP_SUFFIXES = (".sock", ".lock")
+_TMP_FRAME_NAME_RE = re.compile(r"(?:^|[-_])frames\d*$", re.I)
+_TMP_RES_NAME_RE = re.compile(r"-\d{3,4}p?$", re.I)
+_TMP_PROFILE_NAME_RE = re.compile(r"(?:^|-)profile(?:-\d+)?$", re.I)
+_TMP_BUILD_NAME_RE = re.compile(r"-(?:build|test)\d*$", re.I)
+_TMP_STRICT_FRAME_RE = re.compile(r"^[A-Za-z_]\d{5}\.(?:jpe?g|png)$", re.I)
+_TMP_IMAGE_EXT_RE = re.compile(r"\.(?:jpe?g|png|webp)$", re.I)
+TMP_FRAMES_MIN_IMAGES = 30
+TMP_FRAMES_MIN_RATIO = 0.6
+TMP_STRICT_FRAMES_MIN = 300
+_TMP_PROJECTS = {
+    "mg": "MonitorGent", "mgd": "MonitorGent",
+    "cg": "ClearGent",
+    "exg": "ExamGent",
+    "fg": "FileGent",
+    "hg": "HolderGent",
+    "ucg": "UcGent",
+}
+
 # Application Support 下的有界自动发现：
 # 对已安装应用的数据目录向下最多走 3 层，只认已知可清叶子名与超大日志目录。
 APP_SUPPORT_MAX_DEPTH = 3
@@ -163,11 +196,24 @@ def load_whitelist():
     return [p for p in data if isinstance(p, str) and p.strip()]
 
 
+def _path_aliases(path: str):
+    """比较白名单时同时认 /tmp 与 /private/tmp 这类系统符号链接别名。"""
+    raw = os.path.normpath(path.rstrip("/") or "/")
+    aliases = {raw}
+    try:
+        aliases.add(os.path.realpath(raw))
+    except OSError:
+        pass
+    return aliases
+
+
 def _whitelisted(path: str, entries) -> bool:
+    candidates = _path_aliases(path)
     for p in entries:
-        base = p.rstrip("/")
-        if path == base or path.startswith(base + "/"):
-            return True
+        for base in _path_aliases(p):
+            for c in candidates:
+                if c == base or c.startswith(base + "/"):
+                    return True
     return False
 
 
@@ -222,11 +268,16 @@ def _children_preview(path: str, limit: int = 4):
 
 def _make_item(name, path, category, kind, location, location_short,
                app, ident, installed, bids, names, risk_hint="safe",
-               what_hint=None, why_hint=None):
-    size, approx = _size_capped(path)
-    mtime = core.mtime_of(path) or 0
+               what_hint=None, why_hint=None, size_info=None, check_lock=True):
+    if size_info is not None:
+        size, approx, mtime = size_info
+        mtime = mtime or 0
+    else:
+        size, approx = _size_capped(path)
+        mtime = core.mtime_of(path) or 0
     age_days = int(max(0, (time.time() - mtime) / DAY)) if mtime else 9999
-    running = _is_running(ident, app, installed, bids, names) or _has_lock(path)
+    running = _is_running(ident, app, installed, bids, names) or (
+        check_lock and _has_lock(path))
 
     risk = "caution" if (running or risk_hint == "caution") else "safe"
     if category == "log":
@@ -573,35 +624,295 @@ def _scan_home_hidden(state, installed, bids, names, whitelist, found):
         _add(state, item, found, MIN_LIST_CACHE)
 
 
-def _scan_tmp(state, installed, bids, names, whitelist, found):
-    """系统临时目录里的旧安装包/解包残渣（只认前缀，且超过 1 天未修改）。"""
-    tmp = os.environ.get("TMPDIR") or "/tmp"
-    try:
-        entries = sorted(os.listdir(tmp))
-    except OSError:
-        return
-    now = time.time()
-    for entry in entries:
-        if not entry.startswith(TMP_PREFIXES):
-            continue
-        path = os.path.join(tmp, entry)
-        if os.path.islink(path) or not os.path.isdir(path):
-            continue
-        if _whitelisted(path, whitelist):
-            continue
+def _tmp_project(name: str) -> str:
+    """从文件名前缀识别归属项目（mg-tour-frames → MonitorGent）。"""
+    low = (name or "").lower()
+    for key in sorted(_TMP_PROJECTS, key=len, reverse=True):
+        if low == key or low.startswith(key + "-") or low.startswith(key + "_"):
+            return _TMP_PROJECTS[key]
+    return ""
+
+
+def _tmp_skip(name: str) -> bool:
+    """临时目录里永不列出的名字：隐藏项、IPC/锁、系统挂载目录。"""
+    if not name or name.startswith("."):
+        return True
+    low = name.lower()
+    if low.endswith(TMP_SKIP_SUFFIXES):
+        return True
+    for pref in TMP_SKIP_PREFIXES:
+        if low.startswith(pref.lower()):
+            return True
+    return False
+
+
+def _tmp_name_hint(name: str) -> Optional[str]:
+    """按名字给出候选类别；目录内容是否匹配由调用方再做二次确认。"""
+    low = (name or "").lower()
+    if low.endswith("-silent.mp4"):
+        return "silent"
+    if _TMP_PROFILE_NAME_RE.search(name):
+        return "profile"
+    if _TMP_FRAME_NAME_RE.search(name) or _TMP_RES_NAME_RE.search(name):
+        return "frames"
+    if _TMP_BUILD_NAME_RE.search(name):
+        return "build"
+    return None
+
+
+def _looks_like_frames(names) -> int:
+    """目录里是不是连续抓帧图片：返回图片张数（不匹配返回 0）。"""
+    if not names:
+        return 0
+    total = len(names)
+    images = sum(1 for n in names if _TMP_IMAGE_EXT_RE.search(n))
+    if images >= TMP_FRAMES_MIN_IMAGES and images >= total * TMP_FRAMES_MIN_RATIO:
+        return images
+    return 0
+
+
+def _looks_like_strict_frames(names) -> int:
+    """更严格的连续帧内容特征（不满足命名规则时兜底，只在 /private/tmp 用）。"""
+    if not names or len(names) < TMP_STRICT_FRAMES_MIN:
+        return 0
+    total = len(names)
+    seq = sum(1 for n in names if _TMP_STRICT_FRAME_RE.match(n))
+    if seq >= TMP_STRICT_FRAMES_MIN and seq >= total * 0.9:
+        return seq
+    return 0
+
+
+def _looks_like_chromium_profile(names) -> bool:
+    """Chromium/Edge 临时 profile 的内容特征：Default + Local State/component_crx_cache。"""
+    if not names:
+        return False
+    as_set = set(names)
+    return "Default" in as_set and (
+        "Local State" in as_set or "component_crx_cache" in as_set)
+
+
+def _size_and_newest(path: str, cap: int = SIZE_CAP):
+    """返回 (体积, 是否截断, 最新修改时间)；目录边统计边取最新 mtime。"""
+    if os.path.islink(path) or not os.path.isdir(path):
         try:
-            mtime = os.stat(path).st_mtime
+            st = os.lstat(path)
+            return st.st_size, False, st.st_mtime
+        except OSError:
+            return 0, False, 0.0
+    total = 0
+    newest = 0.0
+    count = 0
+    try:
+        newest = os.stat(path).st_mtime
+    except OSError:
+        pass
+    for root, _dirs, files in os.walk(path, onerror=lambda e: None):
+        for name in files:
+            count += 1
+            if count > cap:
+                return total, True, newest
+            try:
+                st = os.lstat(os.path.join(root, name))
+            except OSError:
+                continue
+            total += st.st_size
+            if st.st_mtime > newest:
+                newest = st.st_mtime
+    return total, False, newest
+
+
+def _lsof_open_paths():
+    """一次取回进程打开的文件路径；lsof 不可用/超时返回 None。"""
+    try:
+        proc = subprocess.run(
+            ["/usr/sbin/lsof", "-n", "-P", "-F", "n"],
+            capture_output=True, text=True, timeout=8)
+    except Exception:
+        return None
+    if proc.returncode not in (0, 1):
+        return None
+    paths = []
+    for line in proc.stdout.splitlines():
+        if line.startswith("n"):
+            value = line[1:]
+            if value.startswith("/"):
+                paths.append(value)
+    return paths
+
+
+def _path_in_use(path: str, open_paths) -> bool:
+    """open_paths 里是否有进程打开着 path 本身或其内部文件。"""
+    if open_paths is None:
+        return True
+    path = path.rstrip("/")
+    prefix = path + "/"
+    for p in open_paths:
+        if p == path or p.startswith(prefix):
+            return True
+    return False
+
+
+def _tmp_scan_roots():
+    """扫描 $TMPDIR 与 /private/tmp（/tmp 是软链，解析后去重）。"""
+    roots = []
+    for raw in (os.environ.get("TMPDIR"), TMP_SHARED_ROOT, "/tmp"):
+        if not raw:
+            continue
+        real = os.path.realpath(raw)
+        if real not in roots and os.path.isdir(real):
+            roots.append(real)
+    return roots
+
+
+def _scan_tmp(state, installed, bids, names, whitelist, found):
+    """临时目录：旧安装包残渣 + 视频/图片生成中间产物（超过 1 天未改动才列出）。"""
+    now = time.time()
+    uid = os.getuid()
+    shared_real = os.path.realpath(TMP_SHARED_ROOT)
+    candidates = []
+
+    for root in _tmp_scan_roots():
+        try:
+            entries = sorted(os.listdir(root))
         except OSError:
             continue
-        if now - mtime < TMP_MIN_AGE_DAYS * DAY:
-            continue
-        state.status = "正在检查临时目录：%s…" % entry
-        item = _make_item(entry, path, "cache", "临时文件", "junkTmp",
-                          "临时目录", entry, entry, installed, bids, names,
-                          risk_hint="caution")
-        item["whyLeft"] = (
-            "系统临时目录里的旧安装包或解包残渣，已超过 1 天没有改动。"
-            "删除后不会影响任何已安装应用；不默认勾选。")
+        is_shared = (root == shared_real)
+        for entry in entries:
+            if _tmp_skip(entry):
+                continue
+            path = os.path.join(root, entry)
+            if os.path.islink(path):
+                continue
+            try:
+                st = os.lstat(path)
+            except OSError:
+                continue
+            if st.st_uid != uid:
+                continue
+            if _whitelisted(path, whitelist):
+                continue
+
+            hint = _tmp_name_hint(entry)
+            legacy = entry.startswith(TMP_PREFIXES)
+            if not hint and not legacy and not is_shared:
+                continue
+
+            is_dir = os.path.isdir(path)
+            child_names = None
+            if is_dir:
+                try:
+                    child_names = os.listdir(path)
+                except OSError:
+                    child_names = None
+
+            if legacy:
+                if not is_dir:
+                    continue
+                kind, risk_hint, stats, proj_note = "临时文件", "caution", 0, ""
+                what = ("系统临时目录里的旧安装包或解包残渣（%s），是安装/构建工具"
+                        "临时解压出来的目录。" % entry)
+                why = ("已超过 1 天没有改动。删除后不会影响任何已安装应用；"
+                       "不默认勾选。")
+            elif hint == "silent":
+                if is_dir:
+                    continue
+                proj = _tmp_project(entry)
+                proj_note = ("归属 %s，" % proj) if proj else ""
+                kind, risk_hint, stats = "视频合成中间产物", "safe", 0
+                what = ("这是视频合成管线生成的静音中间视频（没有音轨，供后续混音/"
+                        "压制使用），%s不是发布成片。" % proj_note)
+                why = "成片已另行导出；删除不影响成片与工程，需要时可重新合成。"
+            elif hint == "profile":
+                if not is_dir or not child_names:
+                    continue
+                if not _looks_like_chromium_profile(child_names):
+                    continue
+                proj = _tmp_project(entry)
+                proj_note = ("归属 %s，" % proj) if proj else ""
+                kind, risk_hint, stats = "浏览器抓图临时配置", "safe", 0
+                what = ("这是 Chromium / Edge 无头浏览器抓图时用的临时配置目录"
+                        "（含 Default、component_crx_cache 等），%s只服务于本次截屏/"
+                        "抓图，不是日常浏览器档案。" % proj_note)
+                why = ("删除不会影响浏览器登录、书签或项目文档；"
+                       "下次抓图会重新生成临时配置。")
+            elif hint == "frames":
+                if not is_dir or not child_names:
+                    continue
+                stats = _looks_like_frames(child_names)
+                if not stats:
+                    continue
+                proj = _tmp_project(entry)
+                proj_note = ("归属 %s，" % proj) if proj else ""
+                kind, risk_hint = "视频抓帧中间产物", "safe"
+                what = ("这是本地视频渲染 / 抓帧脚本写在系统临时目录里的连续帧"
+                        "图片（共 %d 张），%s是可重建的中间产物，不是成片。"
+                        % (stats, proj_note))
+                why = ("删除不会影响任何已导出的成片或源码工程；"
+                       "需要时用原脚本重新抓帧即可。")
+            elif hint == "build":
+                if not is_dir:
+                    continue
+                proj = _tmp_project(entry)
+                proj_note = ("归属 %s，" % proj) if proj else ""
+                kind, risk_hint, stats = "构建 / 测试临时目录", "caution", 0
+                what = ("这是临时构建 / 测试目录（%s%s），可能是编译产物或试跑输出。"
+                        % (proj_note or "未识别归属项目，", entry))
+                why = ("属于一次性构建 / 测试输出时可重新生成；不确定是否仍在使用时"
+                       "先保留或加入白名单。")
+            elif is_shared and is_dir and child_names:
+                # 名字不像抓帧目录，但内容就是几百张连续命名帧图（如 mg-speed）
+                stats = _looks_like_strict_frames(child_names)
+                if not stats:
+                    continue
+                proj = _tmp_project(entry)
+                proj_note = ("归属 %s，" % proj) if proj else ""
+                kind, risk_hint = "视频抓帧中间产物", "safe"
+                what = ("这是本地视频渲染 / 抓帧脚本写在系统临时目录里的连续帧"
+                        "图片（共 %d 张），%s是可重建的中间产物，不是成片。"
+                        % (stats, proj_note))
+                why = ("删除不会影响任何已导出的成片或源码工程；"
+                       "需要时用原脚本重新抓帧即可。")
+            else:
+                continue
+
+            size_info = _size_and_newest(path)
+            size_bytes, _approx, newest = size_info
+            if size_bytes < MIN_LIST_CACHE:
+                continue
+            if not newest or now - newest < TMP_MIN_AGE_DAYS * DAY:
+                continue
+            candidates.append({
+                "root": root, "entry": entry, "path": path,
+                "kind": kind, "risk_hint": risk_hint, "stats": stats,
+                "what": what, "why": why, "project": _tmp_project(entry),
+                "size_info": size_info,
+            })
+
+    if not candidates:
+        return
+
+    open_paths = _lsof_open_paths()
+    unknown_use = open_paths is None
+    for cand in candidates:
+        state.status = "正在检查临时目录：%s…" % cand["entry"]
+        path = cand["path"]
+        in_use = True if unknown_use else _path_in_use(path, open_paths)
+        item = _make_item(
+            cand["entry"], path, "cache", cand["kind"], "junkTmp", "临时目录",
+            "", cand["entry"], installed, bids, names,
+            risk_hint=cand["risk_hint"], what_hint=cand["what"],
+            why_hint=cand["why"], size_info=cand["size_info"], check_lock=False)
+        if cand["project"]:
+            item["appName"] = cand["project"]
+        if unknown_use:
+            item["risk"] = "caution"
+            item["defaultSelect"] = False
+            item["whyLeft"] += " 暂时无法确认是否被进程占用，已降级为需确认，不默认勾选。"
+        elif in_use:
+            item["running"] = True
+            item["risk"] = "caution"
+            item["defaultSelect"] = False
+            item["whyLeft"] += " 仍有进程占用（打开或正在写入），已标为需确认，暂不默认勾选。"
         _add(state, item, found, MIN_LIST_CACHE)
 
 

@@ -18,6 +18,63 @@ NSString *MimeForPath(NSString *path) {
     return @"application/octet-stream";
 }
 
+NSString *ACCanonicalTempPath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return path;
+    NSString *p = [path stringByResolvingSymlinksInPath];
+    if ([p isEqualToString:@"/private/tmp"]) return @"/tmp";
+    if ([p hasPrefix:@"/private/tmp/"]) {
+        return [@"/tmp" stringByAppendingString:[p substringFromIndex:@"/private/tmp".length]];
+    }
+    return p;
+}
+
+BOOL ACTmpChildNameAllowed(NSString *name) {
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    if ([name hasPrefix:@"."]) return NO;
+    NSString *low = name.lowercaseString;
+    if ([low hasSuffix:@".sock"] || [low hasSuffix:@".lock"]) return NO;
+    NSArray<NSString *> *skipPrefixes = @[
+        @"aha_sbox_ipc_", @"workbuddy-sandbox-", @"com.apple.launchd.",
+        @"tmp-mount-", @".sboxlib_", @".wine-", @"EditorSdk_",
+    ];
+    for (NSString *p in skipPrefixes) {
+        if ([low hasPrefix:p]) return NO;
+    }
+    // 旧安装包 / 解包残渣（与 junk.py TMP_PREFIXES 一致）
+    NSArray<NSString *> *installerPrefixes = @[
+        @"pip-unpack-", @"pip-build-", @"pip-install-", @"com.microsoft.",
+    ];
+    for (NSString *p in installerPrefixes) {
+        if ([low hasPrefix:p]) return YES;
+    }
+    if ([low hasSuffix:@"-silent.mp4"]) return YES;
+
+    static NSArray<NSRegularExpression *> *allowRes;
+    static dispatch_once_t onceToken;
+    dispatch_once(&onceToken, ^{
+        NSArray<NSString *> *patterns = @[
+            @"(?:^|-)profile(?:-\\d+)?$",
+            @"(?:^|[-_])frames\\d*$",
+            @"-\\d{3,4}p?$",
+            @"-(?:build|test)\\d*$",
+        ];
+        NSMutableArray<NSRegularExpression *> *arr = [NSMutableArray array];
+        for (NSString *pat in patterns) {
+            NSRegularExpression *re = [NSRegularExpression
+                regularExpressionWithPattern:pat
+                                     options:NSRegularExpressionCaseInsensitive
+                                       error:NULL];
+            if (re) [arr addObject:re];
+        }
+        allowRes = arr;
+    });
+    NSRange full = NSMakeRange(0, name.length);
+    for (NSRegularExpression *re in allowRes) {
+        if ([re firstMatchInString:name options:0 range:full]) return YES;
+    }
+    return NO;
+}
+
 NSString *TrashHistoryPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"trash-history.json"];
 }
