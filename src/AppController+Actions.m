@@ -380,7 +380,19 @@
             if (removed.count) {
                 NSMutableArray *kept = [NSMutableArray array];
                 for (NSDictionary *item in self.state[@"items"]) {
-                    if (![removed containsObject:item[@"path"]]) [kept addObject:item];
+                    NSString *itemPath = item[@"path"];
+                    if ([removed containsObject:itemPath]) continue;
+                    // 复合目录虚拟项：成员文件全部移入废纸篓后，父项也从列表消失
+                    NSArray *members = [item[@"memberPaths"] isKindOfClass:[NSArray class]]
+                        ? item[@"memberPaths"] : nil;
+                    if (members.count) {
+                        BOOL allGone = YES;
+                        for (NSString *mp in members) {
+                            if (![removed containsObject:mp]) { allGone = NO; break; }
+                        }
+                        if (allGone) continue;
+                    }
+                    [kept addObject:item];
                 }
                 self.state[@"items"] = kept;
                 self.state[@"count"] = @(kept.count);

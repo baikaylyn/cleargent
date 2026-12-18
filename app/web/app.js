@@ -1,6 +1,13 @@
 const RISK_LABEL = { safe: "安全", caution: "确认", protected: "保留" };
 const RISK_FULL = { safe: "可安全清理", caution: "需确认", protected: "建议保留" };
 const RISK_COLOR = { safe: "var(--safe)", caution: "var(--caution)", protected: "var(--protected)" };
+const BACKUP_LABEL = {
+  verified: "已验证备份",
+  regenerable: "可再生",
+  unverified: "未确认备份",
+  required: "运行必需",
+  appdata: "应用数据",
+};
 // 勾选框里的小锁（monochrome SVG，跟随 protected 颜色）
 const LOCK_SVG = `<svg viewBox="0 0 16 16" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5V5H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-.5V3.5A2.5 2.5 0 0 0 8 1Zm1.5 4h-3V3.5a1.5 1.5 0 1 1 3 0V5Z"/></svg>`;
 // 树图的颜色编码按「分组维度」走：按位置看就用位置色，按风险/不分组才用风险色。
@@ -163,6 +170,17 @@ function isJunk() {
 
 function isLarge() {
   return state.mode === "large";
+}
+
+// 大文件模式细分项：给备份状态一个中文名；summaryOnly 只是汇总说明，不能勾选/删除
+function itemStatusLabel(it) {
+  if (it && isLarge() && it.backupState && BACKUP_LABEL[it.backupState]) {
+    return BACKUP_LABEL[it.backupState];
+  }
+  return RISK_LABEL[it.risk] || "";
+}
+function isReadOnly(it) {
+  return !!(it && it.summaryOnly);
 }
 
 function isOrphan() {
@@ -397,24 +415,28 @@ function renderList() {
 
   list.innerHTML = rows.map((it) => {
     const checked = state.selection.has(it.path);
+    const readOnly = isReadOnly(it);
     const locked = isLocked(it);
-    const unlockedProtected = it.risk === "protected" && !locked;
+    const unlockedProtected = it.risk === "protected" && !locked && !readOnly;
     const sel = state.inspecting === it.path;
     const sub = [it.kind];
     if (it.appName && it.appName !== it.name) sub.push(it.appName);
     sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
     if (it.running) sub.push("运行中");
     const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
-    return `
-      <div class="row ${sel ? "sel" : ""}" data-path="${esc(it.path)}">
-        <div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
+    const checkHTML = readOnly
+      ? `<div class="check locked readonly" title="汇总说明项，只用于展示，不能直接删除">${LOCK_SVG}</div>`
+      : `<div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
              data-check="${esc(it.path)}"
-             title="${locked ? "建议保留项，点击解锁后可选择" : ""}">${locked ? LOCK_SVG : ""}</div>
+             title="${locked ? "建议保留项，点击解锁后可选择" : ""}">${locked ? LOCK_SVG : ""}</div>`;
+    return `
+      <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""}" data-path="${esc(it.path)}">
+        ${checkHTML}
         <div class="row-main">
           <div class="row-name">${esc(it.name)}</div>
         </div>
         <div class="row-size">${sizeText}</div>
-        <div class="badge ${it.risk}">${RISK_LABEL[it.risk]}</div>
+        <div class="badge ${it.risk} ${isLarge() ? "wide" : ""}">${esc(itemStatusLabel(it))}</div>
       </div>`;
   }).join("");
 
@@ -838,8 +860,9 @@ function renderDetail() {
 
   box.classList.add("on");
   const protectedItem = it.risk === "protected";
+  const readOnly = isReadOnly(it);
   const locked = isLocked(it);
-  const unlockedProtected = protectedItem && !locked;
+  const unlockedProtected = protectedItem && !locked && !readOnly;
   const confWarn = it.confidence === "low" && !isJunk();
   const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
 
@@ -849,6 +872,7 @@ function renderDetail() {
         background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${RISK_FULL[it.risk]}</span>
       <span class="detail-name">${esc(it.name)}</span>
       <span class="chip">${esc(it.kind)}</span>
+      ${isLarge() && it.backupState ? `<span class="chip" style="color:${RISK_COLOR[it.risk]}">${esc(BACKUP_LABEL[it.backupState] || "")}</span>` : ""}
       ${it.running ? '<span class="chip warn">运行中</span>' : ""}
       ${it.ageDays !== undefined && it.ageDays < 30 ? '<span class="chip">30 天内改动</span>' : ""}
       ${confWarn ? '<span class="chip warn">归属不确定</span>' : ""}
@@ -869,16 +893,28 @@ function renderDetail() {
         <div class="k">目录内容</div>
         <div class="v mono">${esc(it.evidence.join("   ·   "))}</div>
       </div>` : ""}
+      ${isLarge() && (it.backupSummary || (it.backupEvidence && it.backupEvidence.length)) ? `
+      <div class="block full backup-block">
+        <div class="k">备份核验</div>
+        <div class="v">
+          ${it.backupSummary ? `<div class="bk-sum">${esc(it.backupSummary)}</div>` : ""}
+          ${(it.backupEvidence && it.backupEvidence.length) ? `<ul class="bk-list">${
+            it.backupEvidence.map((x) => `<li>${esc(x)}</li>`).join("")
+          }</ul>` : ""}
+        </div>
+      </div>` : ""}
       <div class="block full">
         <div class="k">路径</div>
-        <div class="v mono">${esc(it.path)}</div>
+        <div class="v mono">${esc(it.revealPath || it.path)}</div>
       </div>
     </div>
 
     <div class="detail-actions">
       <button id="reveal-btn">在 Finder 中显示</button>
       ${isJunk() ? '<button class="ghost" id="whitelist-one">加入白名单</button>' : ""}
-      ${locked ? `
+      ${readOnly ? `
+        <span class="hint">这是汇总说明项，不能直接删除；请选择对应的可清理子项</span>
+      ` : locked ? `
         <button class="danger" id="unlock-one">解锁后可删除</button>
         <span class="hint">默认锁定：${esc(it.kind || "建议保留")}；解锁并确认风险后可移到废纸篓</span>
       ` : `
@@ -892,7 +928,7 @@ function renderDetail() {
       <button class="ghost" id="close-detail">收起</button>
     </div>`;
 
-  el("reveal-btn").onclick = () => reveal(it.path);
+  el("reveal-btn").onclick = () => reveal(it.revealPath || it.path);
   el("close-detail").onclick = () => { state.inspecting = null; render(); };
   const white = el("whitelist-one");
   if (white) white.onclick = () => addWhitelist(it.path);
@@ -1673,6 +1709,10 @@ async function toggleSelect(path) {
   }
   const it = state.items.find((i) => i.path === path);
   if (!it) return;
+  if (isReadOnly(it)) {
+    setResult("这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
+    return;
+  }
   if (isLocked(it)) {
     // 点锁＝先解锁；确认后顺着用户的勾选意图直接选中
     if (await requestUnlock([path])) state.selection.add(path);
@@ -2043,28 +2083,37 @@ async function emptyTrashFlow() {
   render();
 }
 
-async function trashPaths(paths) {
-  if (!paths.length) return;
+async function trashPaths(itemPaths) {
+  if (!itemPaths || !itemPaths.length) return;
   if (isScanBusy()) {
     setResult("扫描进行中，操作项暂时禁用；可先继续查看或点「中断扫描」", true);
     return;
   }
-  const size = state.items
-    .filter((i) => paths.includes(i.path))
-    .reduce((s, i) => s + i.sizeBytes, 0);
+  const included = state.items.filter((i) => itemPaths.includes(i.path) && !isReadOnly(i));
+  if (!included.length) {
+    setResult("这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
+    return;
+  }
+  const paths = included.map((i) => i.path);
+  // 虚拟汇总项（例如已核对备份的安装包快照）删除时展开成真实 memberPaths；
+  // 原生护栏只信任扫描状态里列出的真实路径。
+  const sendPaths = Array.from(new Set(included.flatMap((i) =>
+    (Array.isArray(i.memberPaths) && i.memberPaths.length) ? i.memberPaths : [i.path])));
+  const size = included.reduce((s, i) => s + i.sizeBytes, 0);
 
-  const included = state.items.filter((i) => paths.includes(i.path));
   const names = included.slice(0, 3);
   const preview = names.map((i) => `· ${esc(i.name)}`).join("<br>");
-  const more = paths.length > 3 ? `<br>· 等共 ${paths.length} 项` : "";
+  const more = included.length > 3 ? `<br>· 等共 ${included.length} 项` : "";
   const hasProtected = included.some((i) => i.risk === "protected");
   const protectedWarn = hasProtected
     ? `<br><b style="color:var(--protected)">其中包含已解锁的「建议保留」数据（可能是存档/档案），请确认已有备份。</b>`
     : "";
+  const memberNote = sendPaths.length !== included.length
+    ? `<br>将删除其中 ${sendPaths.length} 个已核对备份的实际文件。` : "";
 
   const ok = await askConfirm({
-    title: `移到废纸篓 ${paths.length} 项`,
-    body: `${preview}${more}<br><br>共 <b>${formatSize(size)}</b>。文件进入废纸篓后可随时恢复。${protectedWarn}`,
+    title: `移到废纸篓 ${included.length} 项`,
+    body: `${preview}${more}<br><br>共 <b>${formatSize(size)}</b>。${memberNote}<br>文件进入废纸篓后可随时恢复。${protectedWarn}`,
     okLabel: "移到废纸篓",
   });
   if (!ok) return;
@@ -2074,7 +2123,7 @@ async function trashPaths(paths) {
     const res = await fetch("/api/trash", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ paths, ackProtected: hasProtected }),
+      body: JSON.stringify({ paths: sendPaths, ackProtected: hasProtected }),
     });
     const data = await res.json();
     if (!data.ok) {
@@ -2084,9 +2133,9 @@ async function trashPaths(paths) {
     const failed = (data.results || []).filter((r) => !r.ok);
     if (data.batchId) state.lastBatchId = data.batchId;
     if (failed.length) {
-      setResult(`${data.removed} 项已移除，${failed.length} 项失败：${failed[0].error}`, true);
+      setResult(`${data.removed} 个文件已移除，${failed.length} 个失败：${failed[0].error}`, true);
     } else {
-      setResult(`已将 ${data.removed} 项移到废纸篓，可点「撤销上次清理」恢复`, false);
+      setResult(`已将 ${data.removed} 个文件移到废纸篓，可点「撤销上次清理」恢复`, false);
     }
     for (const p of paths) {
       state.selection.delete(p);
@@ -2178,7 +2227,7 @@ function applyState(data) {
     if (state.autoSelectedFor !== sig) {
       state.selection.clear();
       for (const it of state.items) {
-        if (it.defaultSelect) state.selection.add(it.path);
+        if (it.defaultSelect && !isReadOnly(it)) state.selection.add(it.path);
       }
       state.autoSelectedFor = sig;
       pruneSelectionToVisible();

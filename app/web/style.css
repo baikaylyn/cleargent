@@ -745,6 +745,12 @@ main {
 .badge.safe { color: var(--safe); }
 .badge.caution { color: var(--caution); }
 .badge.protected { color: var(--protected); }
+.badge.wide { width: 68px; white-space: nowrap; }
+.row.readonly { opacity: 0.78; }
+.check.readonly { cursor: default; }
+.backup-block .bk-sum { line-height: 1.55; }
+.bk-list { margin: 5px 0 0; padding-left: 16px; line-height: 1.6; }
+.bk-list li { margin: 1px 0; }
 
 .empty {
   flex: 1;

@@ -189,6 +189,19 @@ int ACRunSelfTest(NSString *sheetPath) {
         AC_CHECK(ACPathMatchesStateItems(@"/Users/x/.zsh_history", states), "信任隐私扫描隐藏文件");
         AC_CHECK(ACPathMatchesStateItems(@"/Users/x/Library/Prefs/a.plist", states), "信任卸载 residuals 路径");
         AC_CHECK(!ACPathMatchesStateItems(@"/Users/x/Documents/other", states), "不信任未列出的路径");
+        NSArray *compositeStates = @[
+            @{@"items": @[@{@"path": @"virtual://large/workbuddy/sessions/github",
+                            @"memberPaths": @[@"/Users/x/.workbuddy/workspace/sessions/a/1.d.abc.ClearGent-1.6.8.dmg",
+                                              @"/Users/x/.workbuddy/workspace/sessions/a/2.d.def.UcGent-1.6.0.dmg"]},
+                          @{@"path": @"/Users/x/.workbuddy/workspace/sessions",
+                            @"summaryOnly": @YES}]},
+        ];
+        AC_CHECK(ACPathMatchesStateItems(@"/Users/x/.workbuddy/workspace/sessions/a/1.d.abc.ClearGent-1.6.8.dmg", compositeStates),
+                 "信任复合目录拆分的 memberPaths 成员");
+        AC_CHECK(!ACPathMatchesStateItems(@"/Users/x/.workbuddy/workspace/sessions", compositeStates),
+                 "不信任 summaryOnly 汇总项路径");
+        AC_CHECK(!ACPathMatchesStateItems(@"virtual://large/workbuddy/sessions/github", compositeStates),
+                 "不信任虚拟项路径本身");
         NSArray *log = @[@{@"items": @[@{@"original": @"/private/tmp/mg-speed"}]}];
         AC_CHECK(ACPathMatchesTrashLog(@"/tmp/mg-speed", log), "撤销信任清理记录原路径");
         AC_CHECK(!ACPathMatchesTrashLog(@"/Users/x/Documents/other", log), "撤销不信任伪装路径");

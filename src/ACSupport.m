@@ -69,6 +69,7 @@ NSString *ACCanonicalTempPath(NSString *path) {
 // 路径是否属于各扫描状态实际列出的条目（items[].path 或卸载 residuals[].path）
 BOOL ACPathMatchesStateItems(NSString *path, NSArray *states) {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    if ([path hasPrefix:@"virtual:"]) return NO;   // 虚拟汇总标识不是文件路径，不授予删除信任
     NSString *target = ACCanonicalTempPath(path);
     for (NSDictionary *st in states) {
         if (![st isKindOfClass:[NSDictionary class]]) continue;
@@ -76,9 +77,19 @@ BOOL ACPathMatchesStateItems(NSString *path, NSArray *states) {
         if (![items isKindOfClass:[NSArray class]]) continue;
         for (NSDictionary *it in items) {
             if (![it isKindOfClass:[NSDictionary class]]) continue;
+            // 只作汇总说明的虚项（例如未确认备份的快照汇总）不授予删除信任
+            if ([it[@"summaryOnly"] boolValue]) continue;
             NSString *ip = it[@"path"];
-            if ([ip isKindOfClass:[NSString class]] &&
+            if ([ip isKindOfClass:[NSString class]] && ![ip hasPrefix:@"virtual:"] &&
                 [ACCanonicalTempPath(ip) isEqualToString:target]) return YES;
+            // 复合目录拆分出的虚拟项：信任它列出的真实成员文件路径
+            NSArray *members = it[@"memberPaths"];
+            if ([members isKindOfClass:[NSArray class]]) {
+                for (id mp in members) {
+                    if ([mp isKindOfClass:[NSString class]] &&
+                        [ACCanonicalTempPath(mp) isEqualToString:target]) return YES;
+                }
+            }
             NSArray *residuals = it[@"residuals"];
             if ([residuals isKindOfClass:[NSArray class]]) {
                 for (NSDictionary *r in residuals) {
