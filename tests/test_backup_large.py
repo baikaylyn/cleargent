@@ -122,6 +122,17 @@ class TestCompositeSplit(unittest.TestCase):
         other = os.path.join(sessions, "1720000001.d.def.Old-App-1.0.dmg")
         with open(other, "wb") as fh:
             fh.write(b"y" * 1024)
+        # 旧版 modify_backup 布局的 Snapshot 也应收集
+        legacy_dir = os.path.join(root, "workspace", "sessions", "s2", "modify_backup")
+        os.makedirs(legacy_dir)
+        legacy = os.path.join(legacy_dir, "8.m.46c995a7.NewGent-0.3.0.apk")
+        with open(legacy, "wb") as fh:
+            fh.write(b"z" * 512)
+        # .modify_backup_meta 是元数据目录（即使名字像安装包也不应收集）
+        meta_dir = os.path.join(root, "workspace", "sessions", "s1", ".modify_backup_meta")
+        os.makedirs(meta_dir)
+        with open(os.path.join(meta_dir, "371fddac.ClearGent-1.5.0.dmg"), "wb") as fh:
+            fh.write(b"m")
         for d, size in (("logs", 90 * 1024 * 1024), ("binaries", 150 * 1024 * 1024),
                         ("projects", 180 * 1024 * 1024)):
             os.makedirs(os.path.join(root, d))
@@ -156,6 +167,15 @@ class TestCompositeSplit(unittest.TestCase):
             self.assertEqual(by_name["binaries"]["risk"], "protected")
             self.assertEqual(by_name["projects"]["backupState"], "appdata")
             self.assertEqual(by_name["projects"]["risk"], "protected")
+
+    def test_collector_supports_legacy_layout_and_skips_meta(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root, pkg, sessions = self._make_workbuddy(tmp)
+            sessions_root = os.path.join(root, "workspace", "sessions")
+            got = large._collect_package_candidates(sessions_root)
+            names = sorted(x["originalName"] for x in got)
+            self.assertEqual(names, ["ClearGent-1.6.8.dmg", "NewGent-0.3.0.apk", "Old-App-1.0.dmg"])
+            self.assertFalse(any(".modify_backup_meta" in x["path"] for x in got))
 
     def test_verified_virtual_item_has_member_paths(self):
         with tempfile.TemporaryDirectory() as tmp:

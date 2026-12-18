@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import time
 
 import core
@@ -314,40 +315,36 @@ def _workbuddy_child_item(root_rel, child_path, child_name, size, mtime, app_nam
 
 
 def _collect_package_candidates(sessions_path):
+    """收集 sessions 下所有安装包快照。
+
+    兼容两种布局：
+    - 现行：sessions/<id>/modify_backup_v2/commits/<n>/snapshots/<n>.<d|m>.<hash>.<原名>
+    - 旧版：sessions/<id>/modify_backup/<n>.<d|m>.<hash>.<原名>
+    只认快照命名（正则）且 skips 隐藏目录（如 .modify_backup_meta 元数据），
+    不会把当前目录里的普通安装包误当快照。
+    """
     out = []
-    try:
-        sessions = list(os.scandir(sessions_path))
-    except OSError:
-        return out
-    for sess in sessions:
-        if sess.name.startswith(".") or not sess.is_dir(follow_symlinks=False):
-            continue
-        commits_dir = os.path.join(sess.path, "modify_backup_v2", "commits")
-        try:
-            commits = list(os.scandir(commits_dir))
-        except OSError:
-            continue
-        for commit in commits:
-            snaps = os.path.join(commit.path, "snapshots")
+    for dirpath, dirnames, filenames in os.walk(sessions_path):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".")]
+        for name in filenames:
+            if not backup.is_package_snapshot(name):
+                continue
+            if not backup.SNAPSHOT_RE.match(name):
+                continue
+            path = os.path.join(dirpath, name)
             try:
-                files = list(os.scandir(snaps))
+                st = os.lstat(path)
             except OSError:
                 continue
-            for f in files:
-                if f.is_symlink() or not f.is_file(follow_symlinks=False):
-                    continue
-                if not backup.is_package_snapshot(f.name):
-                    continue
-                try:
-                    st = f.stat(follow_symlinks=False)
-                except OSError:
-                    continue
-                out.append({
-                    "path": f.path,
-                    "originalName": backup.snapshot_original_name(f.name),
-                    "size": int(st.st_size),
-                    "mtime": float(st.st_mtime),
-                })
+            if not stat.S_ISREG(st.st_mode):
+                continue
+            out.append({
+                "path": path,
+                "originalName": backup.snapshot_original_name(name),
+                "size": int(st.st_size),
+                "mtime": float(st.st_mtime),
+            })
+    out.sort(key=lambda x: x["path"])
     return out
 
 

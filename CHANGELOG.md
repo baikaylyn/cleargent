@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.7.1 — 2026-12-18
+
+- 修复大文件模式安装包快照收集漏掉旧版 WorkBuddy 布局的问题：除 `workspace/sessions/<id>/modify_backup_v2/commits/<n>/snapshots/` 外，也识别旧版 `workspace/sessions/<id>/modify_backup/<n>.<d|m>.<hash>.<原名>` 扁平快照（如 `.workbuddy-ai` 里的 `NewGent-0.3.0.apk`、`NewGent-0.1.0.apk`）。
+- 收集时显式跳过隐藏目录（如 `.modify_backup_meta` 元数据目录），避免把其中 58B 级元数据文件误判为安装包；只采信符合快照命名正则的常规文件（不跟随符号链接）。
+- 新增 1 项回归单测（旧布局 + 元数据目录排除），共 42 项 Python 单测通过。
+
 ## 1.7.0 — 2026-12-18
 
 - 大文件模式新增**复合目录拆分**：`~/.workbuddy`、`~/.workbuddy-ai` 这类超大隐藏目录不再只给一个整目录汇总，而是拆成可判定的子项：
