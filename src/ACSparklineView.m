@@ -180,6 +180,9 @@
         CGContextSetLineWidth(ctx, 2.4);
         CGContextSetLineCap(ctx, kCGLineCapRound);
         CGContextSetLineJoin(ctx, kCGLineJoinRound);
+        // 必须先 ReplacePathWithStrokedPath：否则 CGContextClip 按折线隐式闭合的「填充区」裁剪，
+        // 会在拐点处切出一块梯形/楔形亮斑（菜单趋势卡里那块白灰光斑的根因）
+        CGContextReplacePathWithStrokedPath(ctx);
         CGContextClip(ctx);                       // 裁成描边本身的形状
         CGColorSpaceRef space = CGColorSpaceCreateDeviceRGB();
         CGFloat comps[12] = {0.78, 0.93, 1.0, 0.0,
