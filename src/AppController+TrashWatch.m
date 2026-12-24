@@ -110,8 +110,10 @@ static void LiveTrashCallback(ConstFSEventStreamRef stream, void *info, size_t c
     for (id p in paths) {
         if (![p isKindOfClass:[NSString class]]) continue;
         [self.liveEvents addObject:p];
-        // 记下来，没权限枚举废纸篓时靠这份清单估算剩余项数
-        if ([[NSFileManager defaultManager] fileExistsAtPath:p]) [self.trashItems addObject:p];
+        // 记下来，没权限枚举废纸篓时靠这份清单估算剩余项数；
+        // 只收直接子项，排除事件流里的废纸篓根目录与隐藏元数据
+        if (ACIsDirectTrashChildPath(p) &&
+            [[NSFileManager defaultManager] fileExistsAtPath:p]) [self.trashItems addObject:p];
     }
     // 拖动一批文件会连发很多事件，等安静下来再取最后一个
     [self.liveDebounce invalidate];

@@ -288,6 +288,21 @@ NSArray<NSString *> *ACUserTrashDirectories(void) {
     return dirs;
 }
 
+BOOL ACIsDirectTrashChildPath(NSString *path) {
+    if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    NSString *p = [path stringByStandardizingPath];
+    for (NSString *dir in ACUserTrashDirectories()) {
+        NSString *root = [dir stringByStandardizingPath];
+        NSString *prefix = [root stringByAppendingString:@"/"];
+        if (![p hasPrefix:prefix]) continue;
+        NSString *rest = [p substringFromIndex:prefix.length];
+        if (rest.length == 0 || [rest containsString:@"/"]) return NO;
+        if ([rest hasPrefix:@"."]) return NO;   // .DS_Store 等卷元数据不算废纸篓条目
+        return YES;
+    }
+    return NO;
+}
+
 NSArray<NSString *> *ACExistingTrashDirectories(void) {
     NSFileManager *fm = [NSFileManager defaultManager];
     NSMutableArray<NSString *> *out = [NSMutableArray array];

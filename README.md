@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.7.3-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.7.4-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
@@ -44,7 +44,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 界面
 
-主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.7.3（build 27）。
+主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.7.4（build 28）。
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 

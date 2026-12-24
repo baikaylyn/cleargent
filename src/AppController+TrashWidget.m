@@ -286,6 +286,9 @@ static const CGFloat kTrashWidgetScale = 0.72;
     // 早就拿过 AppleEvents 授权，这条路通常不会再弹窗。
     if ([self emptyTrashViaFinder]) {
         DiagLog(@"Finder 兜底清空成功");
+        // Finder 已确认剩余 0 项：清掉无 FDA 时的路径缓存，避免已不存在的历史项继续显示
+        [self.trashItems removeAllObjects];
+        [self.trashSizeCache removeAllObjects];
         [self afterEmptyTrash];
         return;
     }

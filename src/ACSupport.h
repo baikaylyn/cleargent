@@ -49,3 +49,7 @@ NSArray<NSString *> *ACUserTrashDirectories(void);
 
 /// 上者中实际存在且是目录的子集，用于 FSEvents 监听。
 NSArray<NSString *> *ACExistingTrashDirectories(void);
+
+/// 是否是某个废纸篓目录的直接子项（非目录自身、非隐藏元数据、非更深层嵌套）。
+/// FSEvents 会回调废纸篓目录本身，无 FDA 时如果把这个根路径当成「1 项」就会永远清不掉。
+BOOL ACIsDirectTrashChildPath(NSString *path);

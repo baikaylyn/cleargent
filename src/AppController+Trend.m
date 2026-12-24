@@ -335,7 +335,9 @@
     // 这份清单只覆盖「本应用见过的」，不是真实总数。
     self.trashCountExact = NO;
     for (NSString *p in [self.trashItems copy]) {
-        if ([fm fileExistsAtPath:p]) [out addObject:p];
+        // 只认废纸篓目录的直接子项：事件流会带回废纸篓根目录本身，
+        // 不剔除的话会被当成「1 项 · 0 B」且 Finder 永远清不掉
+        if (ACIsDirectTrashChildPath(p) && [fm fileExistsAtPath:p]) [out addObject:p];
         else [self.trashItems removeObject:p];
     }
     return out.array;
