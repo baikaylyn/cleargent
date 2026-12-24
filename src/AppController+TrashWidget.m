@@ -209,6 +209,8 @@ static const CGFloat kTrashWidgetScale = 0.72;
 // 所有「用户手动点清空」的原生入口（悬浮窗、菜单栏行）共用的二次确认。
 // 重启后带着权限自动重试的流程不走这里（那是用户此前已确认过的延续动作）。
 - (void)requestEmptyTrashWithConfirm:(id)sender {
+    // 已知为空：不弹无意义的「清空废纸篓？」确认框
+    if (self.trashCountExact && self.lastKnownCount <= 0 && self.lastKnownSize == 0) return;
     // 悬浮窗/菜单都是误点高发的小目标，历史上曾多次一点即删；
     // 默认按钮是「取消」（回车/Esc 都不会删），「清空」标红。
     NSAlert *alert = [[NSAlert alloc] init];

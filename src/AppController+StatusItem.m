@@ -153,10 +153,13 @@
     trash.enabled = YES;
     trash.onActivate = ^{
         [weakSelf closeMenuPanel];
+        // 已知废纸篓为空时直接忽略，避免弹出「清空」确认却无物可清
+        if (weakSelf.trashCountExact && weakSelf.lastKnownCount <= 0 && weakSelf.lastKnownSize == 0) return;
         // 与废纸篓悬浮窗一致：先弹二次确认，避免误点菜单行直接清空
         [weakSelf requestEmptyTrashWithConfirm:nil];
     };
     [root addSubview:trash];
+    self.trashClearRow = trash;
     y += rowH;
 
     ACMenuRowView *quit = [[ACMenuRowView alloc] initWithFrame:NSMakeRect(pad, y, inner, rowH)];

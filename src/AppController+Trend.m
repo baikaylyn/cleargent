@@ -84,23 +84,32 @@
 
     NSArray<NSNumber *> *series = [self trashSeries:14];
     NSString *summary = [self trendSummary:series];
+    // 已确认空废纸篓时显示 0 B，不能因为 0 是 falsy 就退回「—」（会被误读成读取失败）
+    BOOL emptyKnown = (self.trashCountExact && self.lastKnownCount <= 0 && self.lastKnownSize == 0);
+    BOOL known = self.trashCountExact || self.lastKnownCount > 0 || self.lastKnownSize > 0;
+    NSString *sizeText = known ? MenuBarSizeText(self.lastKnownSize) : @"—";
+    NSString *humanText = known ? HumanSize(self.lastKnownSize) : @"未知";
     view.values = series;
-    view.headline = [NSString stringWithFormat:@"废纸篓 %@",
-                     self.lastKnownSize ? MenuBarSizeText(self.lastKnownSize) : @"—"];
+    view.headline = [NSString stringWithFormat:@"废纸篓 %@", sizeText];
     view.trailing = series.count >= 2
         ? [NSString stringWithFormat:@"近 %lu 天 · %@", (unsigned long)series.count, summary]
         : summary;
     view.toolTip = [NSString stringWithFormat:
         @"废纸篓体积的每日采样\n最新：%@\n%@\n共 %lu 个采样点",
-        self.lastKnownSize ? HumanSize(self.lastKnownSize) : @"未知",
-        summary, (unsigned long)series.count];
+        humanText, summary, (unsigned long)series.count];
     [view setNeedsDisplay:YES];
+
+    // 菜单「清空废纸篓…」：确认已空时置灰，避免点了弹确认框却无物可清
+    ACMenuRowView *trashRow = (ACMenuRowView *)self.trashClearRow;
+    if (trashRow) {
+        trashRow.enabled = !emptyKnown;
+        [trashRow setNeedsDisplay:YES];
+    }
 
     // 状态项上也挂一句趋势，鼠标停在菜单栏图标上就能看到
     if (self.statusItem) {
         self.statusItem.button.toolTip = [NSString stringWithFormat:
-            @"废纸篓 %@ · %@",
-            self.lastKnownSize ? HumanSize(self.lastKnownSize) : @"未知", summary];
+            @"废纸篓 %@ · %@", humanText, summary];
     }
 }
 
@@ -355,6 +364,7 @@
 
     [self updateTrashWidgetCount:count size:size];
     if (complete) [self recordTrashSample:size];
+    [self updateTrendItem];   // 废纸篓变化时同步刷新菜单趋势卡与「清空废纸篓…」可用状态
 }
 
 // 主线程入口：目录枚举只列废纸篓直接子项（快）；递归体积全部丢到后台串行队列，

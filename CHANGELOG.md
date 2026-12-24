@@ -1,5 +1,11 @@
 # 更新日志
 
+## 1.7.2 — 2026-12-24
+
+- 修复菜单栏面板在废纸篓已确认为空时趋势卡显示「废纸篓 —」的问题：`lastKnownSize` 为 0 被当成 falsy，现按已知状态显示「废纸篓 0 B」，tooltip 显示「0 B」而非「未知」。
+- 废纸篓确认为空（精确=0 且 0 B）时，菜单「清空废纸篓…」置灰并拦截点击，不再弹出无物可清的确认框；`requestEmptyTrashWithConfirm:` 同样加保护。
+- `applyTrashStateCount:` 在废纸篓内容变化时立即调用 `updateTrendItem`，菜单打开期间趋势卡标题/图表与「清空废纸篓…」状态同步更新。
+
 ## 1.7.1 — 2026-12-18
 
 - 修复大文件模式安装包快照收集漏掉旧版 WorkBuddy 布局的问题：除 `workspace/sessions/<id>/modify_backup_v2/commits/<n>/snapshots/` 外，也识别旧版 `workspace/sessions/<id>/modify_backup/<n>.<d|m>.<hash>.<原名>` 扁平快照（如 `.workbuddy-ai` 里的 `NewGent-0.3.0.apk`、`NewGent-0.1.0.apk`）。

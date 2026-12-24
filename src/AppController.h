@@ -67,6 +67,7 @@
 // 自绘下拉面板：原生 NSMenu 必然是半透明材质，只有自己画才能不透
 @property (nonatomic, strong) NSPanel *menuPanel;
 @property (nonatomic, strong) id cleanRow;                // ACMenuRowView（一键清理那行）
+@property (nonatomic, strong) id trashClearRow;           // ACMenuRowView（清空废纸篓那行）
 @property (nonatomic, strong) id updateRow;               // ACMenuRowView（检查更新/发现新版本）
 @property (nonatomic, assign) BOOL menuPanelOpen;
 @property (nonatomic, strong) id panelGlobalMonitor;      // 点别的 App 时收起
