@@ -187,6 +187,22 @@
         }
     } else if ([path isEqualToString:@"/api/history"]) {
         [self handleHistory:ident];
+    } else if ([path isEqualToString:@"/api/spaceHistory"]) {
+        // 只回前端要用的时间线，不带 snapshots（那是给下一次扫描做 diff 的原始快照）；
+        // 前端最多展示最近 80 条，这里同步裁剪，避免每次轮询搬运越来越大的 JSON。
+        NSData *data = [NSData dataWithContentsOfFile:SpaceHistoryPath()];
+        id obj = data.length
+            ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+        if ([obj isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *out = [obj mutableCopy];
+            NSArray *entries = [out[@"entries"] isKindOfClass:[NSArray class]] ? out[@"entries"] : @[];
+            if (entries.count > 80) entries = [entries subarrayWithRange:NSMakeRange(0, 80)];
+            out[@"entries"] = entries;
+            [out removeObjectForKey:@"snapshots"];
+            [self reply:ident payload:out];
+        } else {
+            [self reply:ident payload:@{@"version": @1, @"entries": @[], @"latest": @{}}];
+        }
     } else if ([path isEqualToString:@"/api/whitelist"]) {
         [self handleWhitelist:payload ident:ident];
     } else if ([path isEqualToString:@"/api/openSettings"]) {

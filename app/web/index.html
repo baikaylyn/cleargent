@@ -11,7 +11,7 @@ try {
   if (t === "black" || t === "light" || t === "glass" || t === "apple") document.documentElement.dataset.theme = t;
 } catch (e) { document.documentElement.dataset.theme = "black"; }
 </script>
-<link rel="stylesheet" href="style.css?v=1.6.5.5">
+<link rel="stylesheet" href="style.css?v=1.7.6">
 <link rel="stylesheet" href="home-fx.css?v=1.6.5.5">
 <link rel="stylesheet" href="dist-fx.css?v=1.6.5.5">
 </head>
@@ -106,6 +106,13 @@ try {
           </div>
           <button class="mini" id="open-history">查看</button>
         </div>
+        <div class="tool-card" id="space-history-card" data-tone="safe">
+          <div class="tool-main">
+            <div class="tool-name">空间历史</div>
+            <div class="tool-sub" id="space-history-sub">记录每次扫描的变化</div>
+          </div>
+          <button class="mini" id="open-space-history">查看</button>
+        </div>
       </div>
     </aside>
 
@@ -186,6 +193,6 @@ try {
 <script src="bridge.js?v=1.6.5.5"></script>
 <script src="home-fx.js?v=1.6.5.5"></script>
 <script src="dist-fx.js?v=1.6.5.5"></script>
-<script src="app.js?v=1.6.5.5"></script>
+<script src="app.js?v=1.7.6"></script>
 </body>
 </html>

@@ -14,6 +14,23 @@ const BACKUP_LABEL = {
 function largePathText(it) {
   return it.displayPath || it.path || it.name || "";
 }
+
+// 空间历史给本轮条目打的对比标记（后端计算，基线/首次扫描不带）。
+function spaceDiffInfo(it) {
+  if (!it) return null;
+  if (it.isNew) return { cls: "new", text: "本次新增 · 上次扫描没有它" };
+  if (it.sizeDelta > 0) return { cls: "grown", text: `较上次 +${formatSize(it.sizeDelta)}` };
+  if (it.sizeDelta < 0) return { cls: "shrunk", text: `较上次 −${formatSize(-it.sizeDelta)}` };
+  return null;
+}
+function spaceDiffRowHTML(it) {
+  const d = spaceDiffInfo(it);
+  return d ? `<div class="row-diff ${d.cls}">${esc(d.text)}</div>` : "";
+}
+function spaceDiffChipHTML(it) {
+  const d = spaceDiffInfo(it);
+  return d ? `<span class="chip diff-${d.cls}">${esc(d.text)}</span>` : "";
+}
 // 勾选框里的小锁（monochrome SVG，跟随 protected 颜色）
 const LOCK_SVG = `<svg viewBox="0 0 16 16" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5V5H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-.5V3.5A2.5 2.5 0 0 0 8 1Zm1.5 4h-3V3.5a1.5 1.5 0 1 1 3 0V5Z"/></svg>`;
 // 树图的颜色编码按「分组维度」走：按位置看就用位置色，按风险/不分组才用风险色。
@@ -92,6 +109,8 @@ const state = {
   whitelist: [],
   trash: null,
   lastBatchId: null,
+  spaceHistory: null,    // 空间历史：每次扫描的总量与新增/变化
+  historySig: "",        // 扫描完成标记变化时才重新拉取空间历史
   autoSelectedFor: null,
   resAppDefaults: null,
   icons: new Map(),
@@ -409,6 +428,7 @@ function renderList() {
           ${appIconHTML(it.path)}
           <div class="row-main">
             <div class="row-name">${esc(it.name)}</div>
+            ${spaceDiffRowHTML(it)}
           </div>
           <div class="row-size">${(it.sizeApprox ? "≥ " : "") + formatSize(it.totalBytes)}</div>
           <div class="badge ${it.risk}">${it.risk === "protected" ? "系统" : (it.running ? "运行中" : "可卸载")}</div>
@@ -440,6 +460,7 @@ function renderList() {
         ${checkHTML}
         <div class="row-main">
           <div class="row-name">${esc(isLarge() ? largePathText(it) : it.name)}</div>
+          ${spaceDiffRowHTML(it)}
         </div>
         <div class="row-size">${sizeText}</div>
         <div class="badge ${it.risk} ${isLarge() ? "wide" : ""}">${esc(itemStatusLabel(it))}</div>
@@ -879,6 +900,7 @@ function renderDetail() {
         background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${trusted ? "放心清理" : RISK_FULL[it.risk]}</span>
       <span class="detail-name ${isLarge() ? "full-path" : ""}">${esc(isLarge() ? largePathText(it) : it.name)}</span>
       <span class="chip">${esc(it.kind)}</span>
+      ${spaceDiffChipHTML(it)}
       ${isLarge() && it.backupState && !trusted ? `<span class="chip" style="color:${RISK_COLOR[it.risk]}">${esc(BACKUP_LABEL[it.backupState] || "")}</span>` : ""}
       ${it.running ? '<span class="chip warn">运行中</span>' : ""}
       ${it.ageDays !== undefined && it.ageDays < 30 ? '<span class="chip">30 天内改动</span>' : ""}
@@ -1509,6 +1531,7 @@ function render() {
     renderBanner();
     renderHeader();
     renderRecentCard();
+    updateSpaceHistoryCard();
     renderHome();
     renderFooter();
     return;
@@ -1535,7 +1558,8 @@ function render() {
            隐藏目录（.ssh、.git 这类）和 node_modules 之类碎文件堆不参与扫描，
            它们是缓存或凭据，不该在这个视图里动。<br><br>
            大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。<br><br>
-           标为「放心清理」的绿色条目，已在详情里写明可清理的依据（已安装、重复副本、更新缓存、已解压压缩包、旧构建包或沙盒回收站），删掉不影响当前应用与项目文件。`
+           标为「放心清理」的绿色条目，已在详情里写明可清理的依据（已安装、重复副本、更新缓存、已解压压缩包、旧构建包或沙盒回收站），删掉不影响当前应用与项目文件。<br><br>
+           完整扫描结束会写入「空间历史」并标记本次新增/变大的条目；「只看常用目录」的快速扫描不参与历史对比。`
       : (isUsage()
         ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
            和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>
@@ -1548,6 +1572,7 @@ function render() {
   renderBanner();
   renderHeader();
   renderRecentCard();
+  updateSpaceHistoryCard();
   renderScanFlow();
   renderFilters();
   renderList();
@@ -2009,6 +2034,149 @@ async function openHistory() {
   await openPanel("清理记录", historyBody(batches), () => bindHistory(batches));
 }
 
+/* ---------------- 空间历史 ---------------- */
+
+const SPACE_MODE_LABEL = { large: "大文件", junk: "缓存", orphan: "残留", uninstall: "卸载" };
+
+function spaceHistoryData() {
+  return state.spaceHistory || { entries: [], latest: {} };
+}
+
+async function fetchSpaceHistory() {
+  try {
+    const res = await fetch("/api/spaceHistory", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: "{}",
+    });
+    const data = await res.json();
+    if (data && typeof data === "object") state.spaceHistory = data;
+  } catch (e) { /* 保留上一次成功读取的数据 */ }
+  updateSpaceHistoryCard();
+  return spaceHistoryData();
+}
+
+function latestSpaceEntry(data, mode) {
+  const entries = (data && data.entries) || [];
+  if (mode) {
+    const hit = entries.find((e) => e.mode === mode);
+    if (hit) return hit;
+  }
+  return entries[0] || null;
+}
+
+function updateSpaceHistoryCard() {
+  const sub = el("space-history-sub");
+  if (!sub) return;
+  const data = spaceHistoryData();
+  const entries = data.entries || [];
+  if (!entries.length) {
+    sub.textContent = "记录每次扫描的变化";
+    return;
+  }
+  const mode = isHome() ? null : state.mode;
+  const e = latestSpaceEntry(data, mode);
+  if (!e) { sub.textContent = "记录每次扫描的变化"; return; }
+  const label = SPACE_MODE_LABEL[e.mode] || e.mode;
+  if (e.baseline) {
+    sub.textContent = `${label} · 基线 ${formatSize(e.totalBytes)}`;
+    return;
+  }
+  const d = Number(e.deltaBytes) || 0;
+  const deltaText = d === 0 ? "与上次持平" : `${d > 0 ? "↑" : "↓"} ${formatSize(Math.abs(d))}`;
+  const extra = e.newCount ? ` · 新增 ${e.newCount} 项` : "";
+  sub.textContent = `${label} · 较上次 ${deltaText}${extra}`;
+}
+
+function spaceChangeGroup(kind, label, mark, list, total) {
+  if (!list || !list.length) return "";
+  const rows = list.map((it) => {
+    const where = it.display || it.path || it.name || "";
+    let detail = formatSize(it.sizeBytes || 0);
+    if (kind === "grown") {
+      detail = `+${formatSize(it.deltaBytes || 0)}（${formatSize(it.prevSizeBytes || 0)} → ${formatSize(it.sizeBytes || 0)}）`;
+    } else if (kind === "shrunk") {
+      detail = `−${formatSize(Math.abs(it.deltaBytes || 0))}（${formatSize(it.prevSizeBytes || 0)} → ${formatSize(it.sizeBytes || 0)}）`;
+    }
+    return `<div class="sh-change ${kind}">
+      <span class="sh-mark">${mark}</span>
+      <span class="sh-where">${esc(where)}</span>
+      <span class="sh-size">${esc(detail)}</span>
+    </div>`;
+  }).join("");
+  const truncated = total > list.length
+    ? `<div class="sh-more">共 ${total} 项，仅显示体积变化最大的 ${list.length} 项</div>` : "";
+  return `<div class="sh-group ${kind}">
+    <div class="sh-group-title">${label} · ${total} 项</div>
+    ${rows}${truncated}
+  </div>`;
+}
+
+function spaceEntryHTML(e, idx) {
+  const when = e.at ? new Date(e.at * 1000).toLocaleString() : "未知时间";
+  const label = SPACE_MODE_LABEL[e.mode] || e.mode || "";
+  const delta = Number(e.deltaBytes) || 0;
+  let deltaText;
+  let deltaCls = "";
+  if (e.baseline) {
+    deltaText = "基线（首次记录）";
+  } else if (delta === 0) {
+    deltaText = "较上次持平";
+  } else if (delta > 0) {
+    deltaText = `较上次 +${formatSize(delta)}`;
+    deltaCls = "up";
+  } else {
+    deltaText = `较上次 −${formatSize(-delta)}`;
+    deltaCls = "down";
+  }
+  const chips = [];
+  if (!e.baseline) {
+    if (e.newCount) chips.push(`<span class="sh-chip new">新增 ${e.newCount} 项 · +${formatSize(e.newBytes || 0)}</span>`);
+    if (e.grownCount) chips.push(`<span class="sh-chip grown">变大 ${e.grownCount} 项 · +${formatSize(e.grownBytes || 0)}</span>`);
+    if (e.shrunkCount) chips.push(`<span class="sh-chip shrunk">变小 ${e.shrunkCount} 项 · −${formatSize(e.shrunkBytes || 0)}</span>`);
+    if (e.removedCount) chips.push(`<span class="sh-chip removed">消失 ${e.removedCount} 项 · −${formatSize(e.removedBytes || 0)}</span>`);
+    if (!chips.length) chips.push('<span class="sh-chip same">无条目变化</span>');
+  }
+  const groups = [
+    e.newCount ? spaceChangeGroup("new", "新增", "+", e.newItems || [], e.newCount) : "",
+    e.grownCount ? spaceChangeGroup("grown", "变大", "↑", e.grownItems || [], e.grownCount) : "",
+    e.shrunkCount ? spaceChangeGroup("shrunk", "变小", "↓", e.shrunkItems || [], e.shrunkCount) : "",
+    e.removedCount ? spaceChangeGroup("removed", "消失", "−", e.removedItems || [], e.removedCount) : "",
+  ].filter(Boolean).join("");
+  const meta = chips.length ? `<div class="sh-entry-meta">${chips.join("")}</div>` : "";
+  const changes = groups ? `<div class="sh-changes">${groups}</div>`
+    : (e.baseline ? '<div class="sh-baseline">基线已记录，下次完整扫描起会对比新增、变大和消失的条目。</div>' : "");
+  return `<details class="sh-entry${e.baseline ? " baseline" : ""}"${idx === 0 ? " open" : ""}>
+    <summary>
+      <span class="sh-time">${esc(when)}</span>
+      <span class="sh-mode">${esc(label)}</span>
+      <span class="sh-total">${formatSize(e.totalBytes || 0)} · ${e.count || 0} 项</span>
+      <span class="sh-delta ${deltaCls}">${esc(deltaText)}</span>
+    </summary>
+    ${meta}${changes}
+  </details>`;
+}
+
+function spaceHistoryBody(data) {
+  const entries = (data && data.entries) || [];
+  if (!entries.length) {
+    return `<div class="panel-list space-history">
+      <div class="panel-empty">还没有空间历史记录。完成一次完整扫描后，这里会记录总占用，并对比上一次扫描找出新增、变大、变小和消失的条目。</div>
+    </div>`;
+  }
+  const rows = entries.slice(0, 80).map((e, idx) => spaceEntryHTML(e, idx)).join("");
+  const more = entries.length > 80 ? `<div class="sh-more">仅显示最近 80 条，共 ${entries.length} 条记录</div>` : "";
+  return `<div class="panel-list space-history">
+    <div class="sh-tip">每次完整扫描结束后记录一条；最新在前。点开条目可查看完整路径与体积变化。${more}</div>
+    ${rows}
+  </div>`;
+}
+
+async function openSpaceHistory() {
+  const data = await fetchSpaceHistory();
+  await openPanel("空间历史", spaceHistoryBody(data), () => {});
+}
+
 /* ---------------- 废纸篓 ---------------- */
 
 async function loadTrashInfo() {
@@ -2249,6 +2417,13 @@ function applyState(data) {
   }
 
   el("wl-sub").textContent = `${state.whitelist.length} 项`;
+
+  // 扫描完成（finishedAt / spaceHistory 变化）或切换分区时，重新拉一次空间历史
+  const histSig = `${mode}:${data.finishedAt || 0}:${(data.spaceHistory && data.spaceHistory.at) || 0}`;
+  if (state.historySig !== histSig) {
+    state.historySig = histSig;
+    fetchSpaceHistory();
+  }
   render();
 }
 
@@ -2435,6 +2610,7 @@ if (window.ResizeObserver) {
 el("empty-trash").onclick = emptyTrashFlow;
 el("open-whitelist").onclick = openWhitelist;
 el("open-history").onclick = openHistory;
+el("open-space-history").onclick = openSpaceHistory;
 
 el("undo-last").onclick = async () => {
   if (!state.lastBatchId) return;
@@ -2543,6 +2719,7 @@ window.__pull = pull;
   // 之后一律读缓存。想刷新点右上角「重新扫描」。
   // 这样每次开窗口都不会启动 python3 访问 TCC 保护目录、不会重复弹授权。
   await loadTrashInfo();
+  await fetchSpaceHistory();
   setInterval(loadTrashInfo, 20000);
   schedule();
 })();

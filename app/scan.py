@@ -19,6 +19,7 @@ import core  # noqa: E402
 import junk
 import launchd  # noqa: E402
 import large  # noqa: E402
+import spacehistory  # noqa: E402
 import uninstall  # noqa: E402
 import usage  # noqa: E402
 
@@ -107,6 +108,7 @@ def main():
 
     state_path = sys.argv[1]
     mode = "orphan"
+    quick = False
     if "--mode" in sys.argv:
         idx = sys.argv.index("--mode")
         if idx + 1 < len(sys.argv):
@@ -144,7 +146,15 @@ def main():
 
     state.running = False
     flow.absorb(state.items)
-    write_state(state_path, flow.decorate(state.snapshot(), state.items))
+    snapshot = state.snapshot()
+    # 完整扫描结束后写入空间历史，并给本轮条目打上「新增 / 较上次」标记。
+    # 快速大文件扫描只覆盖常用目录，不参与历史对比，避免把范围差异误报成新增。
+    if mode in spacehistory.MODES and not quick and not snapshot.get("error"):
+        try:
+            snapshot = spacehistory.record_snapshot(mode, snapshot)
+        except Exception:  # noqa: BLE001  历史写入失败绝不能拖垮扫描结果
+            pass
+    write_state(state_path, flow.decorate(snapshot, state.items))
     return 0
 
 

@@ -173,6 +173,10 @@ NSString *TrashHistoryPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"trash-history.json"];
 }
 
+NSString *SpaceHistoryPath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"space-history.json"];
+}
+
 NSString *TrashLogPath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"trash-log.json"];
 }

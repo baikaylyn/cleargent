@@ -17,6 +17,7 @@ NSString *LargeCachePath(void);
 NSString *WhitelistPath(void);
 NSString *TrashLogPath(void);
 NSString *TrashHistoryPath(void);
+NSString *SpaceHistoryPath(void);
 NSString *MimeForPath(NSString *path);
 
 /// 临时目录（$TMPDIR 与 /private/tmp）直接子级名字是否属于 ClearGent 可清理的范围：
