@@ -696,6 +696,27 @@ main {
   text-overflow: ellipsis;
 }
 
+/* 大文件列表：显示完整绝对路径，长路径换行而不是截断成省略号 */
+.row.full-path {
+  align-items: flex-start;
+}
+.row.full-path .check,
+.row.full-path .row-size,
+.row.full-path .badge {
+  margin-top: 2px;
+}
+.row.full-path .row-name {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 1.45;
+  font-size: 12.5px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-weight: 500;
+}
+
 .row-sub {
   font-size: 11.5px;
   color: var(--text-3);
@@ -749,6 +770,10 @@ main {
 .row.readonly { opacity: 0.78; }
 .check.readonly { cursor: default; }
 .backup-block .bk-sum { line-height: 1.55; }
+.backup-block.trusted .bk-sum {
+  color: var(--safe);
+  font-weight: 600;
+}
 .bk-list { margin: 5px 0 0; padding-left: 16px; line-height: 1.6; }
 .bk-list li { margin: 1px 0; }
 
@@ -819,6 +844,18 @@ main {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.detail-name.full-path {
+  white-space: normal;
+  overflow: visible;
+  text-overflow: clip;
+  overflow-wrap: anywhere;
+  word-break: break-all;
+  line-height: 1.45;
+  font-size: 12.5px;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-weight: 500;
 }
 
 .chip {

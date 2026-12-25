@@ -7,7 +7,13 @@ const BACKUP_LABEL = {
   unverified: "未确认备份",
   required: "运行必需",
   appdata: "应用数据",
+  trusted: "放心清理",
 };
+
+// 大文件每行显示完整绝对路径：路径长就换行，不截断成「…」
+function largePathText(it) {
+  return it.displayPath || it.path || it.name || "";
+}
 // 勾选框里的小锁（monochrome SVG，跟随 protected 颜色）
 const LOCK_SVG = `<svg viewBox="0 0 16 16" width="9" height="9" fill="currentColor" aria-hidden="true"><path d="M8 1a2.5 2.5 0 0 0-2.5 2.5V5H5a2 2 0 0 0-2 2v6a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-.5V3.5A2.5 2.5 0 0 0 8 1Zm1.5 4h-3V3.5a1.5 1.5 0 1 1 3 0V5Z"/></svg>`;
 // 树图的颜色编码按「分组维度」走：按位置看就用位置色，按风险/不分组才用风险色。
@@ -430,10 +436,10 @@ function renderList() {
              data-check="${esc(it.path)}"
              title="${locked ? "建议保留项，点击解锁后可选择" : ""}">${locked ? LOCK_SVG : ""}</div>`;
     return `
-      <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""}" data-path="${esc(it.path)}">
+      <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""} ${isLarge() ? "full-path" : ""}" data-path="${esc(it.path)}">
         ${checkHTML}
         <div class="row-main">
-          <div class="row-name">${esc(it.name)}</div>
+          <div class="row-name">${esc(isLarge() ? largePathText(it) : it.name)}</div>
         </div>
         <div class="row-size">${sizeText}</div>
         <div class="badge ${it.risk} ${isLarge() ? "wide" : ""}">${esc(itemStatusLabel(it))}</div>
@@ -865,14 +871,15 @@ function renderDetail() {
   const unlockedProtected = protectedItem && !locked && !readOnly;
   const confWarn = it.confidence === "low" && !isJunk();
   const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
+  const trusted = isLarge() && it.backupState === "trusted";
 
   box.innerHTML = `
     <div class="detail-head">
       <span class="chip" style="color:${RISK_COLOR[it.risk]};
-        background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${RISK_FULL[it.risk]}</span>
-      <span class="detail-name">${esc(it.name)}</span>
+        background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${trusted ? "放心清理" : RISK_FULL[it.risk]}</span>
+      <span class="detail-name ${isLarge() ? "full-path" : ""}">${esc(isLarge() ? largePathText(it) : it.name)}</span>
       <span class="chip">${esc(it.kind)}</span>
-      ${isLarge() && it.backupState ? `<span class="chip" style="color:${RISK_COLOR[it.risk]}">${esc(BACKUP_LABEL[it.backupState] || "")}</span>` : ""}
+      ${isLarge() && it.backupState && !trusted ? `<span class="chip" style="color:${RISK_COLOR[it.risk]}">${esc(BACKUP_LABEL[it.backupState] || "")}</span>` : ""}
       ${it.running ? '<span class="chip warn">运行中</span>' : ""}
       ${it.ageDays !== undefined && it.ageDays < 30 ? '<span class="chip">30 天内改动</span>' : ""}
       ${confWarn ? '<span class="chip warn">归属不确定</span>' : ""}
@@ -894,8 +901,8 @@ function renderDetail() {
         <div class="v mono">${esc(it.evidence.join("   ·   "))}</div>
       </div>` : ""}
       ${isLarge() && (it.backupSummary || (it.backupEvidence && it.backupEvidence.length)) ? `
-      <div class="block full backup-block">
-        <div class="k">备份核验</div>
+      <div class="block full backup-block ${trusted ? "trusted" : ""}">
+        <div class="k">${trusted ? "为什么可以放心清理" : "备份核验"}</div>
         <div class="v">
           ${it.backupSummary ? `<div class="bk-sum">${esc(it.backupSummary)}</div>` : ""}
           ${(it.backupEvidence && it.backupEvidence.length) ? `<ul class="bk-list">${
@@ -1527,7 +1534,8 @@ function render() {
            按体积从大到小排列，最多 200 个。<br><br>
            隐藏目录（.ssh、.git 这类）和 node_modules 之类碎文件堆不参与扫描，
            它们是缓存或凭据，不该在这个视图里动。<br><br>
-           大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。`
+           大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。<br><br>
+           标为「放心清理」的绿色条目，已在详情里写明可清理的依据（已安装、重复副本、更新缓存、已解压压缩包、旧构建包或沙盒回收站），删掉不影响当前应用与项目文件。`
       : (isUsage()
         ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
            和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>

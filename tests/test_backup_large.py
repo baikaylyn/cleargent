@@ -204,5 +204,141 @@ class TestCompositeSplit(unittest.TestCase):
             self.assertEqual(summ["sizeBytes"], pending["total"] - os.path.getsize(pkg))
 
 
+class TestSafeCleanRules(unittest.TestCase):
+    """放心清理规则：只在有明确依据时标绿，并给出可读说明。"""
+
+    def setUp(self):
+        self._home = large.HOME
+        self._apps = large.APPLICATIONS_DIR
+        self._tmp = tempfile.TemporaryDirectory()
+        large.HOME = self._tmp.name
+        large.APPLICATIONS_DIR = os.path.join(self._tmp.name, "Applications")
+
+    def tearDown(self):
+        large.HOME = self._home
+        large.APPLICATIONS_DIR = self._apps
+        self._tmp.cleanup()
+
+    def _mkdir(self, *parts):
+        p = os.path.join(self._tmp.name, *parts)
+        os.makedirs(p, exist_ok=True)
+        return p
+
+    def _sparse(self, path, size):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.truncate(size)
+
+    def _app(self, name, version):
+        app = self._mkdir("Applications", name + ".app", "Contents")
+        with open(os.path.join(app, "Info.plist"), "wb") as fh:
+            import plistlib
+            plistlib.dump({"CFBundleShortVersionString": version}, fh)
+        return os.path.dirname(app)
+
+    def _item(self, path, size, risk="caution", state="unverified"):
+        return large._custom_item(path, path, size, time.time(), "测试", risk, state,
+                                  "", "Downloads", "说明", "原因")
+
+    def test_installed_dmg_marks_trusted(self):
+        self._app("Claude", "19.5")
+        dmg = os.path.join(self._mkdir("Downloads"), "Claude.dmg")
+        self._sparse(dmg, 300 * 1024 * 1024)
+        items = [self._item(dmg, 300 * 1024 * 1024)]
+        large._apply_installed_dmg_rule(items)
+        it = items[0]
+        self.assertEqual(it["risk"], "safe")
+        self.assertEqual(it["backupState"], "trusted")
+        self.assertIn("19.5", it["whatItIs"])
+        self.assertIn("已安装", it["backupSummary"])
+        self.assertTrue(it["backupEvidence"])
+
+    def test_doubao_update_cache_marks_trusted(self):
+        self._app("DoubaoWork", "2.42.9")
+        upd = self._mkdir("Library", "Application Support", "DoubaoWork", "update")
+        staged = os.path.join(upd, "DoubaoWork.app")
+        self._sparse(staged, 10)
+        items = [self._item(staged, 10)]
+        large._apply_doubao_update_rule(items)
+        self.assertEqual(items[0]["backupState"], "trusted")
+        self.assertIn("2.42.9", items[0]["backupSummary"])
+        self.assertEqual(items[0]["kind"], "豆包更新缓存")
+
+    def test_sandbox_trash_rewrites_root_to_trash(self):
+        root = self._mkdir(".doubaowork")
+        trash = self._mkdir(".doubaowork", "sandbox_trash")
+        with open(os.path.join(trash, "old.bin"), "wb") as fh:
+            fh.write(b"x" * 100)
+        item = self._item(root, 100)
+        items = [item]
+        large._apply_sandbox_trash_rule(items)
+        self.assertEqual(item["path"], trash)
+        self.assertEqual(item["name"], os.path.join(".doubaowork", "sandbox_trash"))
+        self.assertEqual(item["risk"], "safe")
+        self.assertEqual(item["backupState"], "trusted")
+        self.assertIn("沙盒", item["backupSummary"])
+
+    def test_build_dir_splits_old_dmgs_and_keeps_latest(self):
+        build = self._mkdir("开发台", "DeepCleanGent", "build")
+        names = ["DeepCleanGent-0.9.0.dmg", "DeepCleanGent-0.10.0.dmg", "DeepCleanGent-0.11.0.dmg"]
+        for n in names:
+            with open(os.path.join(build, n), "wb") as fh:
+                fh.write(b"d" * 10)
+        items = [self._item(build, 30)]
+        large._expand_build_dmg_dir(items)
+        self.assertEqual(len(items), 1)
+        v = items[0]
+        self.assertTrue(v["path"].startswith("virtual://large/build-old/"))
+        self.assertEqual(v["risk"], "safe")
+        self.assertEqual(v["backupState"], "trusted")
+        self.assertEqual(v["revealPath"], build)
+        self.assertTrue(v["displayPath"].startswith(build))
+        self.assertEqual(sorted(os.path.basename(p) for p in v["memberPaths"]),
+                         ["DeepCleanGent-0.10.0.dmg", "DeepCleanGent-0.9.0.dmg"])
+        # 最新版本 0.11.0 不在删除成员里
+        self.assertNotIn(os.path.join(build, "DeepCleanGent-0.11.0.dmg"), v["memberPaths"])
+        self.assertIn("0.11.0", v["backupSummary"])
+
+    def test_duplicate_zip_marks_backup_copy_only(self):
+        orig = os.path.join(self._mkdir("data"), "my_dataset.zip")
+        bak = os.path.join(self._mkdir("data", "_backup_reorg"), "my_dataset.zip")
+        for p in (orig, bak):
+            with open(p, "wb") as fh:
+                fh.write(b"same-zip-content")
+        size = large.MIN_SIZE
+        a = self._item(orig, size)
+        b = self._item(bak, size)
+        items = [a, b]
+        large._apply_duplicate_file_rule(items)
+        self.assertEqual(a["backupState"], "unverified")
+        self.assertEqual(b["backupState"], "trusted")
+        self.assertIn("SHA-256", b["backupSummary"])
+        self.assertIn(orig, b["whatItIs"])
+
+    def test_agenttake_archives_trusted_extracted_dirs_not(self):
+        tc = self._mkdir(".local", "share", "agenttake-toolchain")
+        for name in ("cmdline-tools.zip", "gradle.zip", "jdk17.tar.gz"):
+            self._sparse(os.path.join(tc, name), 110 * 1024 * 1024)
+        self._mkdir(".local", "share", "agenttake-toolchain", "sdk", "cmdline-tools", "latest", "bin")
+        open(os.path.join(tc, "sdk", "cmdline-tools", "latest", "bin", "sdkmanager"), "w").close()
+        os.makedirs(os.path.join(tc, "gradle-8.7", "bin"))
+        open(os.path.join(tc, "gradle-8.7", "bin", "gradle"), "w").close()
+        os.makedirs(os.path.join(tc, "jdk-17.0.21+9", "Contents", "Home", "bin"))
+        open(os.path.join(tc, "jdk-17.0.21+9", "Contents", "Home", "bin", "java"), "w").close()
+        self._sparse(os.path.join(tc, "sdk", "android.jar"), 110 * 1024 * 1024)
+        self._sparse(os.path.join(self._mkdir(".local", "lib"), "lib.bin"), 210 * 1024 * 1024)
+        local = os.path.join(self._tmp.name, ".local")
+        items = [self._item(local, 600 * 1024 * 1024)]
+        large._expand_agenttake_local(items)
+        self.assertFalse(any(i["path"] == local for i in items))
+        by_name = {os.path.basename(i["path"]): i for i in items}
+        for z in ("cmdline-tools.zip", "gradle.zip", "jdk17.tar.gz"):
+            self.assertEqual(by_name[z]["backupState"], "trusted")
+            self.assertEqual(by_name[z]["risk"], "safe")
+        self.assertEqual(by_name["sdk"]["risk"], "caution")
+        self.assertEqual(by_name["sdk"]["backupState"], "unverified")
+        self.assertIn("lib", by_name)
+
+
 if __name__ == "__main__":
     unittest.main()

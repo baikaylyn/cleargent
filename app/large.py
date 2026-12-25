@@ -13,7 +13,11 @@
 
 from __future__ import annotations
 
+import glob
+import hashlib
 import os
+import plistlib
+import re
 import stat
 import time
 
@@ -25,7 +29,7 @@ HOME = core.HOME
 MIN_SIZE = 200 * 1024 * 1024        # 200MB 以下不进大文件列表
 MAX_ITEMS = 200                      # 只留最大的 200 个，列表才有意义
 MAX_SECONDS = 150                    # 到点就收工，宁可少列也不让界面一直转
-RULES_VERSION = 2
+RULES_VERSION = 3
 
 # 碎文件堆：进了只会拖慢扫描，且它们该由「缓存」模式处理
 PRUNE_NAMES = {
@@ -564,6 +568,452 @@ def _emit_sessions_items(state, found, pending, verified):
         ))
 
 
+# ---------------------------------------------------------------------------
+# 放心清理规则：只给「有明确依据、删了不影响使用」的大文件加绿色徽章。
+# 依据必须写进 backupSummary / backupEvidence，详情页会直接展示给用户。
+# ---------------------------------------------------------------------------
+
+APPLICATIONS_DIR = "/Applications"
+
+
+def _bundle_version(app_path: str) -> str:
+    try:
+        with open(os.path.join(app_path, "Contents", "Info.plist"), "rb") as fh:
+            info = plistlib.load(fh)
+        return str(info.get("CFBundleShortVersionString") or "")
+    except Exception:
+        return ""
+
+
+def _mark_trusted(item, *, what, why, summary, evidence, kind=None):
+    if kind:
+        item["kind"] = kind
+    item["risk"] = "safe"
+    item["backupState"] = "trusted"
+    item["confidence"] = "high"
+    item["whatItIs"] = what
+    item["whyLeft"] = why
+    item["backupSummary"] = summary
+    item["backupEvidence"] = list(evidence)
+    return item
+
+
+def _is_under(path: str, root: str) -> bool:
+    try:
+        p = os.path.realpath(path)
+        r = os.path.realpath(root)
+        return p == r or os.path.commonpath([p, r]) == r
+    except Exception:
+        return False
+
+
+def _display_join(root: str, leaf: str) -> str:
+    return os.path.join(root, leaf)
+
+
+def _dir_leaf_item(path: str, kind: str, what: str, why: str, min_bytes: int = MIN_SIZE):
+    size, approx = _dir_size(path)
+    if size < min_bytes:
+        return None
+    item = _make_item(path, size, approx, 0)
+    item["kind"] = kind
+    item["whatItIs"] = what
+    item["whyLeft"] = why
+    item["evidence"] = ["%s · 目录汇总" % _human(size), item["name"]]
+    return item
+
+
+def _expand_agenttake_local(items):
+    """把 ~/.local 汇总拆开，只为了露出 agenttake-toolchain 里 3 个已解压的压缩包。
+
+    不直接改 ~/.local 的说明，是因为它里面还有 eden 存档、lib 等其他目录，
+    不能整体标成放心清理；拆成叶子项后，压缩包单独标绿，解压目录和其余数据继续保留。
+    """
+    local_root = os.path.join(HOME, ".local")
+    share = os.path.join(local_root, "share")
+    toolchain = os.path.join(share, "agenttake-toolchain")
+    target = None
+    for it in items:
+        if os.path.realpath(it.get("path") or "") == os.path.realpath(local_root):
+            target = it
+            break
+    if target is None or not os.path.isdir(toolchain):
+        return
+
+    emitted = []
+
+    # .local 下除 share 外的顶层目录
+    try:
+        local_entries = list(os.scandir(local_root))
+    except OSError:
+        local_entries = []
+    for e in local_entries:
+        if e.name.startswith(".") or e.name == "share":
+            continue
+        try:
+            if not e.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        item = _dir_leaf_item(
+            e.path, "目录（多小文件）",
+            "这是 %s 目录的汇总体积；它不在常见清理范围里，这里只把占用摆出来。" % os.path.relpath(e.path, HOME),
+            "删除会整个目录进废纸篓、可恢复；确认不是项目依赖、游戏存档或应用数据再动手。")
+        if item:
+            emitted.append(item)
+
+    # ~/.local/share 下除 agenttake-toolchain 外的目录
+    try:
+        share_entries = list(os.scandir(share))
+    except OSError:
+        share_entries = []
+    for e in share_entries:
+        if e.name.startswith(".") or e.name == "agenttake-toolchain":
+            continue
+        try:
+            if not e.is_dir(follow_symlinks=False):
+                continue
+        except OSError:
+            continue
+        item = _dir_leaf_item(
+            e.path, "目录（多小文件）",
+            "这是 %s 的汇总占用，位于 ~/.local/share。" % os.path.relpath(e.path, HOME),
+            "可能是应用数据或存档；确认不再需要再清理，删除进废纸篓可恢复。")
+        if item:
+            emitted.append(item)
+
+    # 工具链目录：拆成单个压缩包与解压目录，方便把「压缩包」单独标成放心清理
+    try:
+        tc_entries = list(os.scandir(toolchain))
+    except OSError:
+        tc_entries = []
+    toolchain_markers = {
+        "cmdline-tools.zip": lambda: os.path.exists(
+            os.path.join(toolchain, "sdk", "cmdline-tools", "latest", "bin", "sdkmanager")),
+        "gradle.zip": lambda: bool(glob.glob(os.path.join(toolchain, "gradle-*", "bin", "gradle"))),
+        "jdk17.tar.gz": lambda: bool(glob.glob(os.path.join(toolchain, "jdk-*", "Contents", "Home", "bin", "java"))),
+    }
+    for e in tc_entries:
+        if e.name.startswith("."):
+            continue
+        try:
+            is_dir = e.is_dir(follow_symlinks=False)
+            size = _dir_size(e.path)[0] if is_dir else e.stat(follow_symlinks=False).st_size
+        except OSError:
+            continue
+        if size < 100 * 1024 * 1024:
+            continue
+        item = _make_item(e.path, size, False, 0)
+        if is_dir:
+            item["kind"] = "已解压工具链目录"
+            item["whatItIs"] = ("这是 AgentTake 专用工具链的解压目录 %s，占 %s。"
+                                % (os.path.relpath(e.path, HOME), _human(size)))
+            item["whyLeft"] = ("如果还在用 AgentTake 或这套 JDK/Gradle/Android SDK 构建项目，"
+                               "保留即可；确认不再使用时可解锁/清理，删除进废纸篓可恢复。")
+        else:
+            item["kind"] = "工具链压缩包"
+        marker = toolchain_markers.get(e.name)
+        if (not is_dir) and marker is not None and marker():
+            ext_dir = {
+                "cmdline-tools.zip": "sdk/cmdline-tools/latest",
+                "gradle.zip": "gradle-*/",
+                "jdk17.tar.gz": "jdk-*/",
+            }.get(e.name, "同目录")
+            _mark_trusted(
+                item, kind="已解压工具链压缩包",
+                what=("这是 AgentTake 工具链的原始压缩包 %s，占 %s；"
+                      "对应内容已经解压到 %s。" % (os.path.relpath(e.path, HOME), _human(size), ext_dir)),
+                why=("工具链实际使用的是解压后的 JDK / Gradle / Android SDK 目录，压缩包只是下载留存；"
+                     "删除不影响已解压目录，需要时也可重新下载。"),
+                summary="放心清理：压缩包内容已解压到工具链目录，删除不影响已安装的 JDK / Gradle / Android SDK",
+                evidence=[
+                    "已核对解压目录存在：" + ext_dir,
+                    "压缩包：%s · %s" % (os.path.relpath(e.path, HOME), _human(size)),
+                    "删除后仅移除压缩包，解压目录保持可用",
+                ],
+            )
+        emitted.append(item)
+
+    if emitted:
+        items.remove(target)
+        items.extend(emitted)
+
+
+_BUILD_DMG_RE = re.compile(r"^(?P<base>.+?)-(?P<ver>\d+(?:\.\d+){1,2})\.dmg$", re.IGNORECASE)
+
+
+def _ver_tuple(v: str):
+    return tuple(int(x) for x in v.split("."))
+
+
+def _repo_origin_for(path: str):
+    cur = os.path.dirname(os.path.abspath(path))
+    for _ in range(4):
+        origin = backup._git_origin_url(cur)
+        if origin:
+            return origin
+        parent = os.path.dirname(cur)
+        if parent == cur:
+            break
+        cur = parent
+    return ""
+
+
+def _expand_build_dmg_dir(items):
+    """build 目录里只剩一串旧版本 DMG 时，拆成一个「旧版本构建包」虚拟项。
+
+    删除虚拟项只移除旧版本，同目录最新版本保留；详情页说明为什么可以放心清理。
+    """
+    keep = []
+    for it in items:
+        path = it.get("path") or ""
+        if (path.startswith("virtual:") or not os.path.isdir(path)
+                or os.path.basename(path.rstrip("/")) != "build"):
+            keep.append(it)
+            continue
+        try:
+            entries = [e for e in os.scandir(path)
+                       if e.is_file(follow_symlinks=False) and e.name.lower().endswith(".dmg")]
+        except OSError:
+            keep.append(it)
+            continue
+        groups = {}
+        for e in entries:
+            m = _BUILD_DMG_RE.match(e.name)
+            if not m:
+                continue
+            try:
+                size = e.stat(follow_symlinks=False).st_size
+                mtime = e.stat(follow_symlinks=False).st_mtime
+            except OSError:
+                continue
+            groups.setdefault(m.group("base"), []).append({
+                "ver": m.group("ver"), "path": e.path, "name": e.name,
+                "size": size, "mtime": mtime,
+            })
+        expanded = []
+        for base, files in groups.items():
+            if len(files) < 2:
+                continue
+            files.sort(key=lambda x: _ver_tuple(x["ver"]))
+            latest = files[-1]
+            old = files[:-1]
+            old_size = sum(x["size"] for x in old)
+            if old_size <= 0:
+                continue
+            vmin, vmax = old[0]["ver"], old[-1]["ver"]
+            rel_build = os.path.relpath(path, HOME)
+            display = _display_join(path, "%s-%s…%s（旧版本 %d 个）.dmg" % (base, vmin, vmax, len(old)))
+            origin = _repo_origin_for(path)
+            what = ("这是 %s 的 build 目录里 %d 个旧版本 DMG 安装包（%s 至 %s），共 %s；"
+                    "同目录最新版本 %s 会保留，不在删除列表里。"
+                    % (base, len(old), vmin, vmax, _human(old_size), latest["name"]))
+            why = ("build/ 是构建产物目录，源码仓库和最新版本都在；旧版本安装包删掉不影响当前应用、"
+                   "源码或最新构建，需要时可以从源码重新打包或重新下载。")
+            summary = ("放心清理：build 目录中的旧版本构建产物，同目录已有更新版本 %s；"
+                       "仅删除 %d 个旧包，最新包保留" % (latest["ver"], len(old)))
+            evidence = [
+                "旧版本：%s 至 %s · %d 个 · %s" % (vmin, vmax, len(old), _human(old_size)),
+                "保留最新：%s" % latest["name"],
+                "完整目录：%s" % path,
+            ]
+            if origin:
+                evidence.append("源码仓库：%s" % origin)
+            item = _custom_item(
+                "virtual://large/build-old/%s" % hashlib.sha1(path.encode("utf-8")).hexdigest()[:12],
+                display, old_size, max(x["mtime"] for x in old),
+                "旧版本构建安装包", "safe", "trusted", "", rel_build.split(os.sep)[0],
+                what, why, [("%s · 旧版本构建产物" % _human(old_size)), "%s：%s 至 %s" % (base, vmin, vmax)],
+                {
+                    "backupSummary": summary,
+                    "backupEvidence": evidence,
+                    "memberPaths": [x["path"] for x in old],
+                    "revealPath": path,
+                    "displayPath": display,
+                },
+            )
+            expanded.append(item)
+        if expanded:
+            keep.extend(expanded)
+        else:
+            keep.append(it)
+    items[:] = keep
+
+
+def _apply_sandbox_trash_rule(items):
+    root = os.path.join(HOME, ".doubaowork")
+    trash = os.path.join(root, "sandbox_trash")
+    if not os.path.isdir(trash):
+        return
+    for it in list(items):
+        path = it.get("path") or ""
+        if os.path.realpath(path) not in (os.path.realpath(root), os.path.realpath(trash)):
+            continue
+        try:
+            names = [e.name for e in os.scandir(root)]
+        except OSError:
+            names = []
+        if os.path.realpath(path) == os.path.realpath(root) and any(n != "sandbox_trash" for n in names):
+            continue
+        size, approx = _dir_size(trash)
+        try:
+            st = os.stat(trash)
+            it["mtime"] = st.st_mtime
+            it["ageDays"] = int(max(0, (time.time() - st.st_mtime) // 86400))
+        except OSError:
+            pass
+        it["path"] = trash
+        it["name"] = os.path.relpath(trash, HOME)
+        it["sizeBytes"] = size
+        it["sizeApprox"] = approx
+        it["location"] = ".doubaowork"
+        it["locationShort"] = ".doubaowork"
+        _mark_trusted(
+            it, kind="沙盒回收站",
+            what=("这是豆包工作台的沙盒回收站（~/.doubaowork/sandbox_trash），占 %s；"
+                  "里面是沙盒里删除/替换后的旧文件，例如旧 SDK、临时构建文件。" % _human(size)),
+            why=("这些文件已经从工作区移除，只是留在沙盒回收站里，不属于项目源码或应用配置；"
+                 "清掉不影响豆包工作台和正在使用的文件，删除仍进系统废纸篓可恢复。"),
+            summary="放心清理：豆包工作台沙盒回收站残留，不影响应用与项目文件",
+            evidence=[
+                "~/.doubaowork 下只有 sandbox_trash，不包含配置或项目数据",
+                "沙盒回收站：%s" % _human(size),
+                "删除后仅释放空间，不影响豆包工作台运行",
+            ],
+        )
+
+
+def _apply_doubao_update_rule(items):
+    update_root = os.path.join(HOME, "Library", "Application Support", "DoubaoWork", "update")
+    installed = os.path.join(APPLICATIONS_DIR, "DoubaoWork.app")
+    if not os.path.isdir(update_root) or not os.path.isdir(installed):
+        return
+    installed_ver = _bundle_version(installed)
+    for it in items:
+        path = it.get("path") or ""
+        if path.startswith("virtual:") or not _is_under(path, update_root):
+            continue
+        cached_ver = _bundle_version(path) if path.endswith(".app") else ""
+        size = it.get("sizeBytes") or 0
+        stage = "缓存中的更新包版本：%s；" % cached_ver if cached_ver else ""
+        _mark_trusted(
+            it, kind="豆包更新缓存",
+            what=("这是豆包桌面端更新过程留下的缓存副本，位于 %s，占 %s。"
+                  % (os.path.relpath(path, HOME), _human(size))),
+            why=("当前正在使用的豆包已安装在 /Applications/DoubaoWork.app%s；"
+                 "更新缓存只是下载/解包残留，删除不会破坏现有版本，需要时客户端会重新下载。"
+                 % (("（版本 %s）" % installed_ver) if installed_ver else "")),
+            summary=("放心清理：豆包更新缓存，删除后下次更新重新下载，不影响当前已安装版本%s"
+                     % ((" " + installed_ver) if installed_ver else "")),
+            evidence=[
+                "位置：%s" % os.path.relpath(path, HOME),
+                "当前已安装：/Applications/DoubaoWork.app%s" % (("（%s）" % installed_ver) if installed_ver else ""),
+                stage + "删除后仅影响下次更新下载，不影响当前运行",
+            ],
+        )
+
+
+def _apply_installed_dmg_rule(items):
+    downloads = os.path.join(HOME, "Downloads")
+    for it in items:
+        path = it.get("path") or ""
+        if (path.startswith("virtual:") or os.path.dirname(path) != downloads
+                or not path.lower().endswith(".dmg")):
+            continue
+        base = os.path.splitext(os.path.basename(path))[0]
+        candidates = [os.path.join(APPLICATIONS_DIR, base + ".app")]
+        m = re.match(r"^(.+?)[ _-]v?\d+(?:\.\d+)+$", base)
+        if m:
+            candidates.append(os.path.join(APPLICATIONS_DIR, m.group(1) + ".app"))
+        app = next((c for c in candidates if os.path.isdir(c)), None)
+        if not app:
+            continue
+        ver = _bundle_version(app)
+        size = it.get("sizeBytes") or 0
+        _mark_trusted(
+            it, kind="已安装应用的安装包",
+            what=("这是 %s 的 DMG 安装包，位于下载目录，占 %s；对应的应用已经安装在 %s%s。"
+                  % (base, _human(size), app, ("（版本 %s）" % ver) if ver else "")),
+            why=("安装包只用于首次安装；应用本体已经安装，删除安装包不影响继续使用，需要时可以重新下载。"),
+            summary="放心清理：对应应用已安装（%s），这个安装包不再需要" % app,
+            evidence=[
+                "已安装：%s%s" % (app, (" · 版本 %s" % ver) if ver else ""),
+                "安装包：%s · %s" % (os.path.relpath(path, HOME), _human(size)),
+                "删除安装包不影响已安装应用与数据",
+            ],
+        )
+
+
+def _sha256_file(path: str) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def _looks_like_backup_copy(path: str) -> bool:
+    low = path.lower()
+    return any(tok in low for tok in ("_backup", "backup", "备份", "归档", "archive", "副本"))
+
+
+def _apply_duplicate_file_rule(items):
+    buckets = {}
+    for it in items:
+        path = it.get("path") or ""
+        if path.startswith("virtual:") or not os.path.isfile(path):
+            continue
+        size = int(it.get("sizeBytes") or 0)
+        if size < MIN_SIZE:
+            continue
+        buckets.setdefault((os.path.basename(path).lower(), size), []).append(it)
+    for group in buckets.values():
+        if len(group) < 2:
+            continue
+        by_hash = {}
+        for it in group:
+            try:
+                digest = _sha256_file(it["path"])
+            except OSError:
+                continue
+            by_hash.setdefault(digest, []).append(it)
+        for digest, same in by_hash.items():
+            if len(same) < 2:
+                continue
+            same.sort(key=lambda x: (_looks_like_backup_copy(x["path"]), len(x["path"]), x["path"]))
+            keep = same[0]
+            for dup in same[1:]:
+                size = dup.get("sizeBytes") or 0
+                _mark_trusted(
+                    dup, kind="重复文件副本",
+                    what=("这是 %s 的完整重复副本：与 %s 同名同大小，SHA-256 完全一致。"
+                          % (dup["path"], keep["path"])),
+                    why=("同一份文件存在两份，保留 %s 即可；删除这一份不会丢数据，另一份仍完整存在。"
+                         % keep["path"]),
+                    summary="放心清理：与另一份文件 SHA-256 完全一致，属于重复副本",
+                    evidence=[
+                        "SHA-256 一致：%s" % digest,
+                        "保留副本：%s" % keep["path"],
+                        "待删副本：%s · %s" % (dup["path"], _human(size)),
+                    ],
+                )
+
+
+def _apply_safe_clean_rules(state, items):
+    for fn in (
+        _expand_agenttake_local,
+        _expand_build_dmg_dir,
+        _apply_sandbox_trash_rule,
+        _apply_doubao_update_rule,
+        _apply_installed_dmg_rule,
+        _apply_duplicate_file_rule,
+    ):
+        try:
+            fn(items)
+        except Exception:  # noqa: BLE001 —— 规则失败不能拖垮整轮扫描，退回普通需确认
+            pass
+
+
 def _apply_backup_verification(state, found):
     pending = getattr(state, "_pending_sessions", None) or []
     if not pending:
@@ -671,13 +1121,16 @@ def run_large_scan(state: LargeState, quick: bool = False):
         else:
             _walk(state, HOME, found, started, "")
         _apply_backup_verification(state, found)
+        _apply_safe_clean_rules(state, found)
         found.sort(key=lambda x: -x["sizeBytes"])
         state.items = found[:MAX_ITEMS]
         state.progress = 1.0
         total = sum(i["sizeBytes"] for i in state.items)
-        state.status = "%s：%d 个 ≥ %s 的文件，合计 %s" % (
+        trusted_count = sum(1 for i in state.items if i.get("backupState") == "trusted")
+        state.status = "%s：%d 个 ≥ %s 的文件，合计 %s%s" % (
             "常用目录扫描完成" if quick else "扫描完成",
-            len(state.items), _human(MIN_SIZE), _human(total))
+            len(state.items), _human(MIN_SIZE), _human(total),
+            ("，其中 %d 项可放心清理" % trusted_count) if trusted_count else "")
         if time.time() - started > MAX_SECONDS:
             state.status += "（到 %d 秒就先收了，可能没列全）" % MAX_SECONDS
         state.finished_at = time.time()
