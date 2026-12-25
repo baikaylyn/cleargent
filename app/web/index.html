@@ -11,7 +11,7 @@ try {
   if (t === "black" || t === "light" || t === "glass" || t === "apple") document.documentElement.dataset.theme = t;
 } catch (e) { document.documentElement.dataset.theme = "black"; }
 </script>
-<link rel="stylesheet" href="style.css?v=1.7.6">
+<link rel="stylesheet" href="style.css?v=1.7.7">
 <link rel="stylesheet" href="home-fx.css?v=1.6.5.5">
 <link rel="stylesheet" href="dist-fx.css?v=1.6.5.5">
 </head>
@@ -19,41 +19,55 @@ try {
 <div class="app">
 
   <header>
-    <div class="brand">
-      <div class="brand-mark">
-        <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"
-             stroke-linecap="round" stroke-linejoin="round">
-          <path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6l7-3z"/>
-          <path d="M9 12l2 2 4-4"/>
-        </svg>
+    <div class="header-primary">
+      <div class="brand">
+        <div class="brand-mark">
+          <svg viewBox="0 0 24 24" fill="none" stroke="#fff" stroke-width="2.2"
+               stroke-linecap="round" stroke-linejoin="round">
+            <path d="M12 3l7 3v6c0 4.5-3 8-7 9-4-1-7-4.5-7-9V6l7-3z"/>
+            <path d="M9 12l2 2 4-4"/>
+          </svg>
+        </div>
+        <div class="brand-text">
+          <div class="brand-title">ClearGent</div>
+          <div class="brand-status" id="status">准备就绪</div>
+        </div>
       </div>
-      <div class="brand-text">
-        <div class="brand-title">ClearGent</div>
-        <div class="brand-status" id="status">准备就绪</div>
+
+      <div class="mode-tabs" id="mode-tabs">
+        <button data-mode="home" class="on mode-home"><span class="mode-home-ico">⌂</span>主页</button>
+        <span class="mode-sep" aria-hidden="true"></span>
+        <button data-mode="orphan">残留</button>
+        <button data-mode="junk">缓存</button>
+        <button data-mode="uninstall">卸载</button>
+        <button data-mode="usage">隐私</button>
+        <button data-mode="large">大文件</button>
       </div>
+
+      <button class="space-history-pill" id="space-history-btn" type="button"
+              title="空间变动历史：查看每次扫描的总量与新增/变化">
+        <canvas id="space-history-mini" class="sh-mini-canvas" aria-hidden="true"></canvas>
+        <span class="sh-pill-text">
+          <span class="sh-pill-title"><i class="sh-live-dot"></i>空间变动历史</span>
+          <span class="sh-pill-sub" id="space-history-sub">等待首次完整扫描</span>
+        </span>
+        <span class="sh-pill-arrow" aria-hidden="true">›</span>
+      </button>
+
+      <div class="progress" id="progress"><i></i></div>
+      <button id="stop-scan" class="stop-scan" hidden title="中断当前扫描，恢复显示上次扫描结果">中断扫描</button>
     </div>
 
-    <div class="mode-tabs" id="mode-tabs">
-      <button data-mode="home" class="on mode-home"><span class="mode-home-ico">⌂</span>主页</button>
-      <span class="mode-sep" aria-hidden="true"></span>
-      <button data-mode="orphan">残留</button>
-      <button data-mode="junk">缓存</button>
-      <button data-mode="uninstall">卸载</button>
-      <button data-mode="usage">隐私</button>
-      <button data-mode="large">大文件</button>
+    <div class="header-secondary">
+      <div class="summary" id="summary"></div>
+      <div class="view-tabs" id="view-tabs">
+        <button data-view="list" class="on" title="列表">列表</button>
+        <button data-view="map" title="占用分布">分布</button>
+      </div>
+      <input type="search" id="search" placeholder="搜索名称、类型或路径" autocomplete="off">
+      <button id="scope" hidden>范围：全部</button>
+      <button id="rescan">重新扫描</button>
     </div>
-
-    <div class="progress" id="progress"><i></i></div>
-    <button id="stop-scan" class="stop-scan" hidden title="中断当前扫描，恢复显示上次扫描结果">中断扫描</button>
-    <div class="spacer"></div>
-    <div class="summary" id="summary"></div>
-    <div class="view-tabs" id="view-tabs">
-      <button data-view="list" class="on" title="列表">列表</button>
-      <button data-view="map" title="占用分布">分布</button>
-    </div>
-    <input type="search" id="search" placeholder="搜索名称、类型或路径" autocomplete="off">
-    <button id="scope" hidden>范围：全部</button>
-    <button id="rescan">重新扫描</button>
   </header>
 
   <div class="banner" id="banner"></div>
@@ -105,13 +119,6 @@ try {
             <div class="tool-sub">可撤销最近一次清理</div>
           </div>
           <button class="mini" id="open-history">查看</button>
-        </div>
-        <div class="tool-card" id="space-history-card" data-tone="safe">
-          <div class="tool-main">
-            <div class="tool-name">空间历史</div>
-            <div class="tool-sub" id="space-history-sub">记录每次扫描的变化</div>
-          </div>
-          <button class="mini" id="open-space-history">查看</button>
         </div>
       </div>
     </aside>
@@ -193,6 +200,7 @@ try {
 <script src="bridge.js?v=1.6.5.5"></script>
 <script src="home-fx.js?v=1.6.5.5"></script>
 <script src="dist-fx.js?v=1.6.5.5"></script>
-<script src="app.js?v=1.7.6"></script>
+<script src="history-fx.js?v=1.7.7"></script>
+<script src="app.js?v=1.7.7"></script>
 </body>
 </html>

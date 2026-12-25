@@ -1855,7 +1855,9 @@ function askConfirm({ title, body, okLabel = "确定", cancelLabel = "取消", h
     el("modal-cancel").style.display = hideCancel ? "none" : "";
     resetModal(modal);
     modal.classList.remove("is-wide");
-    modal.querySelector(".modal-card").classList.remove("is-wide");
+    const confirmCard = modal.querySelector(".modal-card");
+    confirmCard.classList.remove("is-wide", "is-history");
+    el("modal-body").classList.remove("has-list");
     modal.classList.add("on");
     bindModalDrag(modal);
 
@@ -1894,8 +1896,11 @@ function openPanel(title, body, bind) {
     el("modal-body").innerHTML = body;
     // 列表型面板需要更宽的卡片；确认弹窗保持窄卡片
     const isList = /panel-list/.test(body);
-    el("modal-body").classList.toggle("has-list", isList);
-    modal.querySelector(".modal-card").classList.toggle("is-wide", isList);
+    const isHistory = /space-history/.test(body);
+    el("modal-body").classList.toggle("has-list", isList || isHistory);
+    const cardEl = modal.querySelector(".modal-card");
+    cardEl.classList.toggle("is-wide", isList || isHistory);
+    cardEl.classList.toggle("is-history", isHistory);
     el("modal-ok").textContent = "关闭";
     el("modal-cancel").style.display = "none";
     resetModal(modal);
@@ -2065,27 +2070,82 @@ function latestSpaceEntry(data, mode) {
   return entries[0] || null;
 }
 
+function historyFxLabels() {
+  if (window.HistoryFx && HistoryFx.LABELS) return HistoryFx.LABELS;
+  return { radar: "雷达", feed: "发现流", orbit: "轨道", pixel: "像素", matrix: "点阵", liquid: "液态", bubble: "气泡" };
+}
+
+function currentHistoryFx() {
+  if (window.HistoryFx && HistoryFx.currentFx) return HistoryFx.currentFx();
+  if (window.HomeFx && HomeFx.getFx) return HomeFx.getFx();
+  return state.mapFx || "matrix";
+}
+
+function historyFxName() {
+  const fx = currentHistoryFx();
+  return historyFxLabels()[fx] || fx;
+}
+
+/* 顶栏入口当前展示哪个分区：优先当前分区；首页/占用页则跟随最新一条历史 */
+function spaceHistoryModeForView(data) {
+  const d = data || spaceHistoryData();
+  if (SPACE_MODE_LABEL[state.mode]) return state.mode;
+  const hit = ((d && d.entries) || []).find((e) => SPACE_MODE_LABEL[e.mode]);
+  return hit ? hit.mode : "large";
+}
+
+/* space-history.json 按最新在前保存；画布和趋势按时间正序消费 */
+function spaceHistoryEntriesForMode(data, mode) {
+  return (((data && data.entries) || []).filter((e) => e.mode === mode)).slice().reverse();
+}
+
+function headerHistoryModel() {
+  const data = spaceHistoryData();
+  const mode = spaceHistoryModeForView(data);
+  return { fx: currentHistoryFx(), entries: spaceHistoryEntriesForMode(data, mode), mode };
+}
+
+let spaceHistoryMode = "large";
+
 function updateSpaceHistoryCard() {
   const sub = el("space-history-sub");
-  if (!sub) return;
+  const btn = el("space-history-btn");
+  const canvas = el("space-history-mini");
   const data = spaceHistoryData();
   const entries = data.entries || [];
-  if (!entries.length) {
-    sub.textContent = "记录每次扫描的变化";
-    return;
-  }
-  const mode = isHome() ? null : state.mode;
+  const mode = spaceHistoryModeForView(data);
   const e = latestSpaceEntry(data, mode);
-  if (!e) { sub.textContent = "记录每次扫描的变化"; return; }
-  const label = SPACE_MODE_LABEL[e.mode] || e.mode;
-  if (e.baseline) {
-    sub.textContent = `${label} · 基线 ${formatSize(e.totalBytes)}`;
-    return;
+  if (btn) {
+    if (!e) btn.dataset.dir = "flat";
+    else if (e.baseline) btn.dataset.dir = "flat";
+    else btn.dataset.dir = Number(e.deltaBytes) > 0 ? "up" : (Number(e.deltaBytes) < 0 ? "down" : "flat");
   }
-  const d = Number(e.deltaBytes) || 0;
-  const deltaText = d === 0 ? "与上次持平" : `${d > 0 ? "↑" : "↓"} ${formatSize(Math.abs(d))}`;
-  const extra = e.newCount ? ` · 新增 ${e.newCount} 项` : "";
-  sub.textContent = `${label} · 较上次 ${deltaText}${extra}`;
+  if (sub) {
+    if (!e) {
+      sub.textContent = "等待首次完整扫描";
+    } else {
+      const label = SPACE_MODE_LABEL[e.mode] || e.mode;
+      if (e.baseline) {
+        sub.innerHTML = `<span class="sh-sub-mode">${esc(label)}</span> · 基线 ${esc(formatSize(e.totalBytes))}`;
+      } else {
+        const d = Number(e.deltaBytes) || 0;
+        const dir = d > 0 ? "up" : (d < 0 ? "down" : "flat");
+        const arrow = d === 0 ? "·" : (d > 0 ? "↑" : "↓");
+        const val = d === 0 ? "持平" : formatSize(Math.abs(d));
+        sub.innerHTML = `<span class="sh-sub-mode">${esc(label)}</span> ` +
+          `<span class="sh-sub-arrow ${dir}">${arrow}</span> ` +
+          `<span class="sh-sub-val">${esc(val)}</span>`;
+      }
+    }
+  }
+  if (canvas && window.HistoryFx) {
+    if (!canvas._historyBound) {
+      canvas._historyBound = true;
+      HistoryFx.bind(canvas, headerHistoryModel);
+    } else if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      HistoryFx.redrawAll();
+    }
+  }
 }
 
 function spaceChangeGroup(kind, label, mark, list, total) {
@@ -2157,24 +2217,99 @@ function spaceEntryHTML(e, idx) {
   </details>`;
 }
 
-function spaceHistoryBody(data) {
+function spaceHistoryModeTabs(data, active) {
   const entries = (data && data.entries) || [];
-  if (!entries.length) {
+  return `<div class="sh-mode-tabs" role="tablist" aria-label="空间历史分区">` +
+    Object.keys(SPACE_MODE_LABEL).map((m) => {
+      const count = entries.filter((e) => e.mode === m).length;
+      return `<button type="button" role="tab" class="sh-mode-tab${m === active ? " on" : ""}"
+        data-mode="${m}" aria-selected="${m === active ? "true" : "false"}">
+        <b>${esc(SPACE_MODE_LABEL[m])}</b><span>${count} 次</span>
+      </button>`;
+    }).join("") + `</div>`;
+}
+
+function historyHeroHTML(data, mode) {
+  const list = spaceHistoryEntriesForMode(data, mode); // 时间正序
+  const latest = list[list.length - 1] || null;
+  const label = SPACE_MODE_LABEL[mode] || mode;
+  const fxName = historyFxName();
+  let deltaLine = "还没有扫描记录";
+  if (latest) {
+    if (latest.baseline) {
+      deltaLine = `基线记录 · ${latest.count || 0} 项`;
+    } else {
+      const d = Number(latest.deltaBytes) || 0;
+      const arrow = d > 0 ? `较上次 ↑ ${formatSize(d)}` : (d < 0 ? `较上次 ↓ ${formatSize(-d)}` : "较上次持平");
+      const extra = latest.newCount ? ` · 新增 ${latest.newCount} 项` : "";
+      deltaLine = arrow + extra;
+    }
+  }
+  const dir = latest && !latest.baseline
+    ? (Number(latest.deltaBytes) > 0 ? "up" : (Number(latest.deltaBytes) < 0 ? "down" : "flat"))
+    : "flat";
+  const countLine = list.length ? `已记录 ${list.length} 次完整扫描` : "完成一次完整扫描后开始记录";
+  return `<div class="sh-hero" data-dir="${dir}">
+    <div class="sh-hero-canvas-wrap">
+      <canvas id="sh-history-canvas" class="sh-history-canvas"
+        aria-label="空间变动历史可视化：${esc(fxName)}"></canvas>
+      <span class="sh-hero-badge">${esc(label)}</span>
+    </div>
+    <div class="sh-hero-side">
+      <div class="sh-hero-kicker">空间变动历史</div>
+      <div class="sh-hero-total">${latest ? formatSize(latest.totalBytes || 0) : "暂无记录"}</div>
+      <div class="sh-hero-delta">${esc(deltaLine)}</div>
+      <div class="sh-hero-fx">可视化：${esc(fxName)} · 跟随主页扫描动效</div>
+      <div class="sh-hero-count">${esc(countLine)}</div>
+    </div>
+  </div>`;
+}
+
+function spaceHistoryBody(data, mode) {
+  const all = (data && data.entries) || [];
+  const active = SPACE_MODE_LABEL[mode] ? mode : "large";
+  if (!all.length) {
     return `<div class="panel-list space-history">
       <div class="panel-empty">还没有空间历史记录。完成一次完整扫描后，这里会记录总占用，并对比上一次扫描找出新增、变大、变小和消失的条目。</div>
     </div>`;
   }
+  const entries = all.filter((e) => e.mode === active);
   const rows = entries.slice(0, 80).map((e, idx) => spaceEntryHTML(e, idx)).join("");
   const more = entries.length > 80 ? `<div class="sh-more">仅显示最近 80 条，共 ${entries.length} 条记录</div>` : "";
+  const empty = entries.length ? "" : `<div class="panel-empty">这个分区还没有历史记录。完成一次完整扫描后会自动出现。</div>`;
   return `<div class="panel-list space-history">
-    <div class="sh-tip">每次完整扫描结束后记录一条；最新在前。点开条目可查看完整路径与体积变化。${more}</div>
-    ${rows}
+    ${spaceHistoryModeTabs(data, active)}
+    ${historyHeroHTML(data, active)}
+    <div class="sh-tip">每次完整扫描结束后记录一条；最新在前。点开条目可查看完整路径与体积变化。</div>
+    ${rows}${empty}${more}
   </div>`;
 }
 
-async function openSpaceHistory() {
+function bindSpaceHistoryPanel(data) {
+  const body = el("modal-body");
+  body.querySelectorAll(".sh-mode-tab").forEach((btn) => {
+    btn.onclick = () => {
+      spaceHistoryMode = btn.dataset.mode;
+      body.scrollTop = 0;
+      body.innerHTML = spaceHistoryBody(data, spaceHistoryMode);
+      bindSpaceHistoryPanel(data);
+    };
+  });
+  const canvas = body.querySelector("#sh-history-canvas");
+  const mode = spaceHistoryMode;
+  if (canvas && window.HistoryFx) {
+    HistoryFx.bind(canvas, () => ({
+      fx: currentHistoryFx(),
+      entries: spaceHistoryEntriesForMode(data, mode),
+      mode,
+    }));
+  }
+}
+
+async function openSpaceHistory(preferredMode) {
   const data = await fetchSpaceHistory();
-  await openPanel("空间历史", spaceHistoryBody(data), () => {});
+  spaceHistoryMode = SPACE_MODE_LABEL[preferredMode] ? preferredMode : spaceHistoryModeForView(data);
+  await openPanel("空间变动历史", spaceHistoryBody(data, spaceHistoryMode), () => bindSpaceHistoryPanel(data));
 }
 
 /* ---------------- 废纸篓 ---------------- */
@@ -2610,7 +2745,7 @@ if (window.ResizeObserver) {
 el("empty-trash").onclick = emptyTrashFlow;
 el("open-whitelist").onclick = openWhitelist;
 el("open-history").onclick = openHistory;
-el("open-space-history").onclick = openSpaceHistory;
+el("space-history-btn").onclick = () => openSpaceHistory();
 
 el("undo-last").onclick = async () => {
   if (!state.lastBatchId) return;
