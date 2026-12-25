@@ -27,8 +27,9 @@
     }
     if (self.scanCanceled) [self finishCanceledScan];
     self.scanCanceled = NO;
-    if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"uninstall"] &&
-        ![mode isEqualToString:@"usage"] && ![mode isEqualToString:@"large"]) {
+    if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"startup"] &&
+        ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"] &&
+        ![mode isEqualToString:@"large"]) {
         mode = @"orphan";
     }
 
@@ -81,10 +82,11 @@
     self.scanTask = task;
     target[@"running"] = @YES;
     target[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
+        : ([mode isEqualToString:@"startup"] ? @"正在读取启动项与登录项…"
         : ([mode isEqualToString:@"uninstall"] ? @"正在读取已安装应用…"
         : ([mode isEqualToString:@"large"]
            ? (quick ? @"正在统计常用目录体积…" : @"正在统计主目录体积…")
-           : @"正在扫描…"));
+           : @"正在扫描…")));
     target[@"progress"] = @0;
     target[@"items"] = @[];
     target[@"count"] = @0;
@@ -244,18 +246,19 @@
 /* ---------------- 主页：各模式摘要 ---------------- */
 
 static NSArray *ACHomeModes(void) {
-    return @[@"orphan", @"junk", @"uninstall", @"usage", @"large"];
+    return @[@"orphan", @"junk", @"startup", @"uninstall", @"usage", @"large"];
 }
 
 static NSString *ACHomeTitle(NSString *mode) {
     if ([mode isEqualToString:@"junk"]) return @"缓存";
+    if ([mode isEqualToString:@"startup"]) return @"启动项";
     if ([mode isEqualToString:@"uninstall"]) return @"卸载";
     if ([mode isEqualToString:@"usage"]) return @"隐私";
     if ([mode isEqualToString:@"large"]) return @"大文件";
     return @"残留";
 }
 
-/// 从五个模式各自的状态里滚出摘要。都是内存数据，不读盘、不做扫描。
+/// 从六个模式各自的状态里滚出摘要。都是内存数据，不读盘、不做扫描。
 - (void)refreshHomeState {
     NSMutableArray *cards = [NSMutableArray array];
     NSInteger allSafe = 0;
@@ -363,14 +366,16 @@ static NSString *ACHomeTitle(NSString *mode) {
                   @"progress": @0, @"cards": @[], @"items": @[]} mutableCopy];
     }
     BOOL junk = [mode isEqualToString:@"junk"];
+    BOOL startup = [mode isEqualToString:@"startup"];
     BOOL un = [mode isEqualToString:@"uninstall"];
     BOOL usage = [mode isEqualToString:@"usage"];
     BOOL largeMode = [mode isEqualToString:@"large"];
     NSString *status = un ? @"还没有扫描过应用 · 点「重新扫描」开始"
                           : (junk ? @"还没有扫描过缓存 · 点「重新扫描」开始"
-                                  : (usage ? @"还没有扫描过使用记录 · 点「重新扫描」开始"
-                                           : (largeMode ? @"还没有扫描过大文件 · 点「重新扫描」开始"
-                                                        : @"准备就绪")));
+                                  : (startup ? @"还没有扫描过启动项 · 点「重新扫描」开始"
+                                             : (usage ? @"还没有扫描过使用记录 · 点「重新扫描」开始"
+                                                      : (largeMode ? @"还没有扫描过大文件 · 点「重新扫描」开始"
+                                                                   : @"准备就绪"))));
     return [@{
         @"mode": mode,
         @"running": @NO,
@@ -390,6 +395,7 @@ static NSString *ACHomeTitle(NSString *mode) {
         return self.homeState;
     }
     if ([mode isEqualToString:@"junk"]) return self.junkState;
+    if ([mode isEqualToString:@"startup"]) return self.startupState;
     if ([mode isEqualToString:@"uninstall"]) return self.uninstallState;
     if ([mode isEqualToString:@"usage"]) return self.usageState;
     if ([mode isEqualToString:@"large"]) return self.largeState;
@@ -399,6 +405,7 @@ static NSString *ACHomeTitle(NSString *mode) {
 - (NSString *)cachePathForMode:(NSString *)mode {
     if ([mode isEqualToString:@"home"]) return nil;   // 主页只是摘要，不单独存
     if ([mode isEqualToString:@"junk"]) return JunkCachePath();
+    if ([mode isEqualToString:@"startup"]) return StartupCachePath();
     if ([mode isEqualToString:@"uninstall"]) return UninstallCachePath();
     if ([mode isEqualToString:@"usage"]) return UsageCachePath();
     if ([mode isEqualToString:@"large"]) return LargeCachePath();
@@ -417,6 +424,8 @@ static NSString *ACHomeTitle(NSString *mode) {
     st[@"hasCache"] = @YES;
     if ([mode isEqualToString:@"junk"]) {
         st[@"status"] = @"显示上次缓存扫描结果 · 点「重新扫描」更新";
+    } else if ([mode isEqualToString:@"startup"]) {
+        st[@"status"] = @"显示上次启动项与登录项 · 点「重新扫描」更新";
     } else if ([mode isEqualToString:@"uninstall"]) {
         st[@"status"] = @"显示上次应用列表 · 点「重新扫描」更新";
     } else if ([mode isEqualToString:@"usage"]) {
@@ -446,8 +455,9 @@ static NSString *ACHomeTitle(NSString *mode) {
 
 - (void)switchMode:(NSString *)mode {
     if (![mode isEqualToString:@"junk"] && ![mode isEqualToString:@"orphan"] &&
-        ![mode isEqualToString:@"uninstall"] && ![mode isEqualToString:@"usage"] &&
-        ![mode isEqualToString:@"large"] && ![mode isEqualToString:@"home"]) return;
+        ![mode isEqualToString:@"startup"] && ![mode isEqualToString:@"uninstall"] &&
+        ![mode isEqualToString:@"usage"] && ![mode isEqualToString:@"large"] &&
+        ![mode isEqualToString:@"home"]) return;
     if ([mode isEqualToString:self.mode]) return;
     self.mode = mode;
     self.state = [self stateForMode:mode];

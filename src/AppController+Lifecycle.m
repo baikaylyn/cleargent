@@ -51,9 +51,10 @@
     self.junkState = [self loadStateAtPath:JunkCachePath() mode:@"junk"];
     self.uninstallState = [self loadStateAtPath:UninstallCachePath() mode:@"uninstall"];
     self.usageState = [self loadStateAtPath:UsageCachePath() mode:@"usage"];
+    self.startupState = [self loadStateAtPath:StartupCachePath() mode:@"startup"];
     self.largeState = [self loadStateAtPath:LargeCachePath() mode:@"large"];
     self.iconCache = [NSMutableDictionary dictionary];
-    // 启动落在主页：五页的概况一眼看完，想深挖再点进去
+    // 启动落在主页：六页的概况一眼看完，想深挖再点进去
     [self refreshHomeState];
     self.mode = @"home";
     self.state = self.homeState;

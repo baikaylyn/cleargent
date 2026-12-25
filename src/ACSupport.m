@@ -189,6 +189,10 @@ NSString *UsageCachePath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"last-usage-scan.json"];
 }
 
+NSString *StartupCachePath(void) {
+    return [AppSupportDir() stringByAppendingPathComponent:@"last-startup-scan.json"];
+}
+
 NSString *UninstallCachePath(void) {
     return [AppSupportDir() stringByAppendingPathComponent:@"last-uninstall-scan.json"];
 }

@@ -3,10 +3,11 @@
 (function () {
   "use strict";
 
-  const ORDER = ["orphan", "junk", "uninstall", "usage", "large"];
+  const ORDER = ["orphan", "junk", "startup", "uninstall", "usage", "large"];
   const META = {
     orphan:    { name: "残留", icon: "⌫", color: "#5b8cff", hint: "检查残留配置、缓存目录与已卸载应用痕迹" },
     junk:      { name: "缓存", icon: "◍", color: "#f5a524", hint: "统计可再生成的缓存、日志和崩溃报告" },
+    startup:   { name: "启动项", icon: "⚙", color: "#38bdf8", hint: "检查用户与全局启动项、守护进程与登录项" },
     uninstall: { name: "卸载", icon: "▣", color: "#ff6b70", hint: "读取应用体积、关联文件与卸载入口" },
     usage:     { name: "隐私", icon: "◷", color: "#a78bfa", hint: "汇总最近使用记录和可清理的隐私痕迹" },
     large:     { name: "大文件", icon: "◈", color: "#37d3c0", hint: "按体积定位大文件；这一步只统计，不会自动删除" }
@@ -146,7 +147,7 @@
     if (v.scanning) {
       const m = ORDER[v.active];
       if (m) return v.status || `${META[m].hint}…`;
-      return v.status || "正在依次扫描五个分区…";
+      return v.status || "正在依次扫描六个分区…";
     }
     if (v.safeCount > 0) return `可安全清理 ${v.safeCount} 项 · ${formatBytes(v.safeBytes)}`;
     if (v.done > 0) return "本轮扫描完成，没有发现默认可清理内容";
@@ -270,7 +271,7 @@
               <p class="hfx-desc" data-desc></p>
             </div>
             <div class="hfx-feed-grid">${chips}</div>
-            <div class="hfx-feed-note">这里按五个分区显示真实扫描摘要；具体路径和风险项请进入对应页面确认。</div>
+            <div class="hfx-feed-note">这里按六个分区显示真实扫描摘要；具体路径和风险项请进入对应页面确认。</div>
           </div>
         </section>
 
@@ -546,7 +547,7 @@
         const m = ORDER[v.active];
         path.innerHTML = `<b>Calculating</b> · ${esc(m ? META[m].hint : "正在切换扫描分区")}`;
       } else {
-        path.innerHTML = `<b>Scan complete</b> · 五个分区结果已缓存在本机`;
+        path.innerHTML = `<b>Scan complete</b> · 六个分区结果已缓存在本机`;
       }
     }
   }
@@ -588,7 +589,7 @@
     function colorAt(col) {
       const p = col / cols;
       for (let i = 0; i < boundaries.length; i++) if (p <= boundaries[i]) return META[ORDER[i]].color;
-      return META[ORDER[4]].color;
+      return META[ORDER[ORDER.length - 1]].color;
     }
 
     for (let c = 0; c < cols; c++) {

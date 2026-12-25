@@ -42,6 +42,10 @@ const MAP_HEX = {
   preferences: "#E5AD4A",     // 偏好设置
   caches: "#FF7E8C",          // 缓存
   launchAgents: "#6F8CFF",    // 开机项
+  userAgents: "#6F8CFF",      // 用户启动项
+  globalAgents: "#58C4DD",    // 全局启动项
+  launchDaemons: "#B78CFF",   // 守护进程
+  loginItems: "#E5AD4A",      // 登录项
   logs: "#A98BE0",            // 日志
   safe: "#35D98A",
   caution: "#E5B54A",
@@ -69,8 +73,8 @@ function tileFill(hex) {
 }
 
 const CONF_LABEL = { high: "高", medium: "中", low: "低" };
-const MODE_ORDER = ["orphan", "junk", "uninstall", "usage", "large"];
-const MODE_TITLES = { home: "主页", orphan: "残留", junk: "缓存", uninstall: "卸载", usage: "隐私", large: "大文件" };
+const MODE_ORDER = ["orphan", "junk", "startup", "uninstall", "usage", "large"];
+const MODE_TITLES = { home: "主页", orphan: "残留", junk: "缓存", startup: "启动项", uninstall: "卸载", usage: "隐私", large: "大文件" };
 
 function clampUnit(n) {
   n = Number(n) || 0;
@@ -177,7 +181,7 @@ function filtered() {
 // 但「全选」按钮选的是当前列表里所有「安全」项——保守默认只是省事，
 // 不该拦住用户主动点的那一下。需确认 / 建议保留永远不进全选。
 function selectAllTargets() {
-  return filtered().filter((it) => it.risk === "safe");
+  return filtered().filter((it) => it.risk === "safe" && !isReadOnly(it));
 }
 
 // 搜索/筛选把条目隐藏后，不该继续保留对隐藏条目的勾选，否则点「移到废纸篓」会误删看不见的项目
@@ -202,10 +206,13 @@ function itemStatusLabel(it) {
   if (it && isLarge() && it.backupState && BACKUP_LABEL[it.backupState]) {
     return BACKUP_LABEL[it.backupState];
   }
+  if (isStartup()) {
+    return { safe: "可清理", caution: "使用中", protected: "只读" }[it && it.risk] || "";
+  }
   return RISK_LABEL[it.risk] || "";
 }
 function isReadOnly(it) {
-  return !!(it && it.summaryOnly);
+  return !!(it && (it.summaryOnly || it.readOnly));
 }
 
 function isOrphan() {
@@ -226,6 +233,10 @@ function isUsage() {
   return state.mode === "usage";
 }
 
+function isStartup() {
+  return state.mode === "startup";
+}
+
 function isHome() {
   return state.mode === "home";
 }
@@ -244,6 +255,25 @@ function timeAgo(ts) {
 function riskLabel(key) {
   if (isUninstall()) {
     return { safe: "可卸载", caution: "运行中", protected: "系统应用" }[key] || key;
+  }
+  if (isStartup()) {
+    return { safe: "可清理", caution: "使用中", protected: "全局只读" }[key] || key;
+  }
+  return RISK_FULL[key];
+}
+
+function riskFull(key, it) {
+  if (isStartup()) {
+    if (key === "safe") {
+      const kind = (it && it.kind) || "";
+      if (kind.includes("停用")) return "已停用 · 可清理";
+      if (kind.includes("备份")) return "备份文件 · 可清理";
+      return "失效 · 可清理";
+    }
+    return {
+      caution: "仍在使用 · 需确认",
+      protected: "全局只读 · 仅展示",
+    }[key] || key;
   }
   return RISK_FULL[key];
 }
@@ -384,7 +414,8 @@ function renderList() {
       : (isUninstall() ? "还没有扫描过应用"
         : (isUsage() ? "没有发现隐私痕迹"
           : (isLarge() ? "没有发现大文件"
-            : (isJunk() ? "没有发现可清理缓存" : "没有发现残留"))));
+            : (isStartup() ? "没有发现启动项或登录项"
+              : (isJunk() ? "没有发现可清理缓存" : "没有发现残留")))));
     el("empty-t2").textContent = state.running
       ? "首次扫描需要一些时间，正在计算目录体积"
       : (isUninstall()
@@ -393,9 +424,11 @@ function renderList() {
           ? "浏览历史、终端历史都已经很干净；用一阵子后再扫一次"
           : (isLarge()
             ? "主目录里没有 ≥ 200MB 的文件，也没有 ≥ 400MB 的目录汇总；也可以重新扫描一次"
-            : (isJunk()
-              ? "缓存可能都很新，或者没有已安装应用的缓存；可以稍后重新扫描"
-              : "系统很干净，或者可以重新扫描一次"))));
+            : (isStartup()
+              ? "用户与全局的 LaunchAgents / LaunchDaemons 里没有可展示项；可以重新扫描一次"
+              : (isJunk()
+                ? "缓存可能都很新，或者没有已安装应用的缓存；可以稍后重新扫描"
+                : "系统很干净，或者可以重新扫描一次")))));
     return;
   }
 
@@ -446,6 +479,7 @@ function renderList() {
     const unlockedProtected = it.risk === "protected" && !locked && !readOnly;
     const sel = state.inspecting === it.path;
     const sub = [it.kind];
+    if (isStartup() && it.locationShort && it.locationShort !== it.kind) sub.push(it.locationShort);
     if (it.appName && it.appName !== it.name) sub.push(it.appName);
     sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
     if (it.running) sub.push("运行中");
@@ -454,7 +488,7 @@ function renderList() {
       ? `<div class="check locked readonly" title="汇总说明项，只用于展示，不能直接删除">${LOCK_SVG}</div>`
       : `<div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
              data-check="${esc(it.path)}"
-             title="${locked ? "建议保留项，点击解锁后可选择" : ""}">${locked ? LOCK_SVG : ""}</div>`;
+             title="${readOnly ? (it.readOnly && !it.summaryOnly ? "系统/全局项，只读展示，不能直接删除" : "汇总说明项，只用于展示，不能直接删除") : (locked ? "建议保留项，点击解锁后可选择" : "")}">${locked ? LOCK_SVG : ""}</div>`;
     return `
       <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""} ${isLarge() ? "full-path" : ""}" data-path="${esc(it.path)}">
         ${checkHTML}
@@ -831,7 +865,7 @@ function showMapTip(it, e) {
     ${body}
     ${it.grouped ? "" : `<span class="r" style="color:${RISK_COLOR[it.risk]};
       background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 15%, transparent)">
-      ${RISK_FULL[it.risk] || ""} · ${formatSize(displaySize(it))}</span>`}
+      ${riskFull(it.risk, it) || ""} · ${formatSize(displaySize(it))}</span>`}
     ${foot}`;
   mapTip.classList.add("on");
   moveMapTip(e);
@@ -897,7 +931,7 @@ function renderDetail() {
   box.innerHTML = `
     <div class="detail-head">
       <span class="chip" style="color:${RISK_COLOR[it.risk]};
-        background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${trusted ? "放心清理" : RISK_FULL[it.risk]}</span>
+        background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${trusted ? "放心清理" : riskFull(it.risk, it)}</span>
       <span class="detail-name ${isLarge() ? "full-path" : ""}">${esc(isLarge() ? largePathText(it) : it.name)}</span>
       <span class="chip">${esc(it.kind)}</span>
       ${spaceDiffChipHTML(it)}
@@ -914,12 +948,12 @@ function renderDetail() {
         <div class="v">${esc(it.whatItIs)}</div>
       </div>
       <div class="block">
-        <div class="k">${isJunk() ? "删了会怎样" : (isUsage() ? "清理后会怎样" : "为什么留在这里")}</div>
+        <div class="k">${isJunk() ? "删了会怎样" : (isUsage() ? "清理后会怎样" : (isStartup() ? "处理建议" : "为什么留在这里"))}</div>
         <div class="v">${esc(it.whyLeft)}</div>
       </div>
       ${it.evidence && it.evidence.length ? `
       <div class="block full">
-        <div class="k">目录内容</div>
+        <div class="k">${isStartup() ? "配置与状态" : "目录内容"}</div>
         <div class="v mono">${esc(it.evidence.join("   ·   "))}</div>
       </div>` : ""}
       ${isLarge() && (it.backupSummary || (it.backupEvidence && it.backupEvidence.length)) ? `
@@ -942,7 +976,7 @@ function renderDetail() {
       <button id="reveal-btn">在 Finder 中显示</button>
       ${isJunk() ? '<button class="ghost" id="whitelist-one">加入白名单</button>' : ""}
       ${readOnly ? `
-        <span class="hint">这是汇总说明项，不能直接删除；请选择对应的可清理子项</span>
+        <span class="hint">${it.readOnly && !it.summaryOnly ? "系统/全局项由管理员拥有，ClearGent 只读展示、不会删除；可在系统设置中管理" : "这是汇总说明项，不能直接删除；请选择对应的可清理子项"}</span>
       ` : locked ? `
         <button class="danger" id="unlock-one">解锁后可删除</button>
         <span class="hint">默认锁定：${esc(it.kind || "建议保留")}；解锁并确认风险后可移到废纸篓</span>
@@ -1188,9 +1222,15 @@ function renderFooter() {
     return;
   }
 
-  // 大文件不做批量勾选：这些是用户自己的素材和安装包，逐项确认比「全选」稳
   if (isLarge()) {
-    el("select-all").style.display = "none";
+    // 大文件只允许一键全选「可安全清理 / 放心清理」项；需确认与建议保留仍要逐项勾选
+    const all = selectAllTargets();
+    const allSelected = all.length > 0 && all.every((i) => state.selection.has(i.path));
+    el("select-all").style.display = "";
+    el("select-all").textContent = allSelected
+      ? "取消全选"
+      : (all.length ? `全选可清理项（${all.length}）` : "全选可清理项");
+    el("select-all").disabled = all.length === 0;
     btn.style.display = total.length ? "" : "none";
     btn.disabled = total.length === 0;
     el("sel-info").textContent = total.length
@@ -1222,7 +1262,7 @@ function renderHeader() {
   const batchScanning = !!state.batchActive;
   const scanBusy = isScanBusy();
   const scanningOther = scanBusy && state.scanActive && state.scanMode && state.scanMode !== state.mode && !isHome();
-  let statusText = state.status || (batchScanning ? "正在依次扫描五个分区…" : "准备就绪");
+  let statusText = state.status || (batchScanning ? "正在依次扫描六个分区…" : "准备就绪");
   if (state.scanCanceled) {
     statusText = "正在中断扫描…";
   } else if (scanningOther) {
@@ -1301,7 +1341,7 @@ function renderBanner() {
   const box = el("banner");
   const p = state.pending;
 
-  if (!p || isJunk() || isUninstall() || isUsage()) {
+  if (!p || isJunk() || isUninstall() || isUsage() || isStartup()) {
     clearBannerAutoDismiss();
     box.classList.remove("on");
     box.innerHTML = "";
@@ -1379,7 +1419,7 @@ let lastModeForFx = null;
 /* ---------------- 主页 ---------------- */
 
 const HOME_ICON = {
-  orphan: "⌫", junk: "◍", uninstall: "▣", usage: "◷", large: "◈",
+  orphan: "⌫", junk: "◍", startup: "⚙", uninstall: "▣", usage: "◷", large: "◈",
 };
 
 function homeCard(c, globalBusy) {
@@ -1391,7 +1431,7 @@ function homeCard(c, globalBusy) {
     ? `正在扫描 · ${pct}%`
     : (c.count
       ? `${c.count} 项 · ${formatSize(c.bytes || 0)}`
-      : (c.hasCache ? "没有发现可清理内容" : "还没扫描过"));
+      : (c.hasCache ? (c.mode === "startup" ? "没有发现启动项" : "没有发现可清理内容") : "还没扫描过"));
   const safe = now ? "" : (c.safeCount
     ? `可安全清理 ${c.safeCount} 项 · ${formatSize(c.safeBytes || 0)}`
     : (c.count ? "没有可安全清理项" : ""));
@@ -1445,11 +1485,11 @@ function renderHome() {
   el("home-sub").textContent = scanBusy
     ? (state.status || "正在扫描，请稍候…")
     : (safeCount
-      ? "这些是五个页面里默认就敢清的部分，点进对应页面再确认"
+      ? "这些是六个页面里默认就敢清的部分，点进对应页面再确认"
       : "没有默认可清的内容；也可以逐页重扫看看新变化");
   el("home-hint").textContent = scanBusy
     ? "扫描中 · 可随时切页查看，操作项会暂时置灰；需要停止可点顶栏「中断扫描」"
-    : "依次扫完五页，约 1 分钟";
+    : "依次扫完六页，约 1 分钟";
 
   const btn = el("scan-all");
   btn.disabled = scanBusy;
@@ -1524,10 +1564,10 @@ function render() {
     b.classList.toggle("on", b.dataset.mode === state.mode);
   });
   if (isHome()) {
-    el("note-text").innerHTML = `主页是五个页面的总览：每张卡片显示该页有几项、占多大、<br>
+    el("note-text").innerHTML = `主页是六个页面的总览：每张卡片显示该页有几项、占多大、<br>
        其中多少项可以放心清。<br><br>
        想动手就点「查看」进对应页面；只刷新某一页点「重扫」。<br><br>
-       「全部重扫」会依次跑完五页，扫的过程中可以切到任意页面查看，清理/卸载等操作项会暂时置灰；需要停止可点顶栏「中断扫描」。`;
+       「全部重扫」会依次跑完六页，扫的过程中可以切到任意页面查看，清理/卸载等操作项会暂时置灰；需要停止可点顶栏「中断扫描」。`;
     renderBanner();
     renderHeader();
     renderRecentCard();
@@ -1560,6 +1600,10 @@ function render() {
            大文件可能是你要留着的素材，所以默认一项都不勾；确认后再删，删除进废纸篓可恢复。<br><br>
            标为「放心清理」的绿色条目，已在详情里写明可清理的依据（已安装、重复副本、更新缓存、已解压压缩包、旧构建包或沙盒回收站），删掉不影响当前应用与项目文件。<br><br>
            完整扫描结束会写入「空间历史」并标记本次新增/变大的条目；「只看常用目录」的快速扫描不参与历史对比。`
+      : (isStartup()
+        ? `单独管理启动项与登录项：列出当前用户与全局的 LaunchAgents / LaunchDaemons、已停用的 plist 备份和旧式登录项。<br><br>
+           指向程序已经不存在的「失效启动项」标为「可清理」并默认勾选；程序仍在的用户级启动项标为「使用中」，默认不勾，确认后可移入废纸篓；/Library 下的全局项归管理员所有，只读展示、不会删除。<br><br>
+           新版 macOS「系统设置 → 通用 → 登录项」的 BTM 登记和「隐私与安全性」里的辅助功能 / 本地网络权限由系统保护，本页不直接读取或改写；所有删除先进废纸篓，可撤销。`
       : (isUsage()
         ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
            和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>
@@ -1568,7 +1612,7 @@ function render() {
            不碰账号、密码、书签、.ssh 密钥和 TCC 权限库；删除仍先进入废纸篓，可撤销。`
         : `只列出在系统中找不到对应应用的数据。<br><br>
            所有删除都进废纸篓，可随时恢复。<br><br>
-           系统组件一律不列出。`)));
+           系统组件一律不列出。`))));
   renderBanner();
   renderHeader();
   renderRecentCard();
@@ -1743,7 +1787,9 @@ async function toggleSelect(path) {
   const it = state.items.find((i) => i.path === path);
   if (!it) return;
   if (isReadOnly(it)) {
-    setResult("这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
+    setResult(it.readOnly && !it.summaryOnly
+      ? "系统/全局项只读展示，ClearGent 不会直接删除；可在系统设置中管理"
+      : "这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
     return;
   }
   if (isLocked(it)) {
@@ -1987,7 +2033,7 @@ function historyBody(batches) {
   const rows = batches.map((b) => {
     const when = b.at ? new Date(b.at * 1000).toLocaleString() : "未知时间";
     const names = (b.names || []).slice(0, 3).map(esc).join("、");
-    const modeLabel = b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : (b.mode === "large" ? "大文件" : "残留")));
+    const modeLabel = b.mode === "junk" ? "缓存" : (b.mode === "uninstall" ? "卸载" : (b.mode === "usage" ? "记录" : (b.mode === "large" ? "大文件" : (b.mode === "startup" ? "启动项" : "残留"))));
     return `
       <div class="panel-row">
         <div class="panel-main">
@@ -2532,8 +2578,8 @@ function applyState(data) {
     state.inspecting = null;
   }
 
-  // 缓存 / 使用记录：新一次扫描完成后，按默认规则自动勾选
-  if ((mode === "junk" || mode === "usage") && !state.running && state.items.length) {
+  // 缓存 / 使用记录 / 启动项：新一次扫描完成后，按默认规则自动勾选
+  if ((mode === "junk" || mode === "usage" || mode === "startup") && !state.running && state.items.length) {
     const sig = `${mode}:${data.finishedAt || 0}`;
     if (state.autoSelectedFor !== sig) {
       state.selection.clear();

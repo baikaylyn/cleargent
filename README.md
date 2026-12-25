@@ -8,7 +8,7 @@
 
 <p align="center">
   <img alt="platform" src="https://img.shields.io/badge/platform-macOS%2011%2B-lightgrey">
-  <img alt="version" src="https://img.shields.io/badge/version-1.7.7-blue">
+  <img alt="version" src="https://img.shields.io/badge/version-1.8.0-blue">
   <img alt="license" src="https://img.shields.io/badge/license-MIT-brightgreen">
 </p>
 
@@ -35,6 +35,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 - **建议保留项可解锁**：游戏存档、用户档案等默认锁定且不勾选，可在当次运行内确认风险后手动解锁删除（重新扫描/重启后恢复锁定）。
 - **安全删除**：只允许操作 `~/Library` 与缓存/残留白名单路径，`.ssh`、钥匙串、下载目录等敏感位置拒绝；删除走 `NSFileManager` 移入废纸篓，不调用 `rm`，随时可恢复。
 - **应用卸载**：切到「卸载」即可列出 `/Applications` 下的应用及其残留（应用支持、容器、共享容器、启动项），确认后一次性移入废纸篓；Mac App Store 装的 iPhone / iPad 应用也能识别并卸载。
+- **启动项与登录项模块**：新增独立「启动项」页，列出用户与全局的 LaunchAgents / LaunchDaemons、已停用或备份的 plist、旧式登录项；失效启动项标「可清理」并默认勾选，仍在使用的用户级启动项标「使用中」，`/Library` 下的全局项只读展示、不会删除。
 - **系统与已装应用排除**：`com.apple.*`、守护进程、仍在使用中的应用一律不列出。
 - **存档保护**：识别到 `save` / `profile` / `game-slot` / `shader-cache` 等结构即锁定，不可勾选。
 - **菜单栏常驻**：不占 Dock，菜单栏用自绘「桶 + 液位」图标显示废纸篓体积与项数（液位三档配色），菜单为自绘不透明面板，可一键清理安全缓存、重新扫描、打开主界面。
@@ -44,7 +45,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 界面
 
-主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.7.7（build 31）。
+主界面为原生外壳 + 包内 HTML/CSS/JS，深色列表按大小排序，右侧标注风险等级（可清理 / 运行中 / 谨慎）。当前版本 1.8.0（build 32）。
 
 ![ClearGent 主界面](screenshots/cleargent-main.png)
 
@@ -71,7 +72,7 @@ ClearGent 扫描这些位置，和当前已安装的应用做交叉比对，把�
 
 ## 下载
 
-到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.6.7.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
+到 [Releases](https://github.com/baikaylyn/cleargent/releases/latest) 下 `ClearGent-1.8.0.dmg`，打开后把 App 拖进「应用程序」。首次打开会被 Gatekeeper 拦一下：右键点 App →「打开」，或到「系统设置 → 隐私与安全性」里点「仍要打开」。
 
 同一页面还附带宣传与功能演示视频（mp4）。
 

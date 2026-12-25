@@ -11,8 +11,8 @@ try {
   if (t === "black" || t === "light" || t === "glass" || t === "apple") document.documentElement.dataset.theme = t;
 } catch (e) { document.documentElement.dataset.theme = "black"; }
 </script>
-<link rel="stylesheet" href="style.css?v=1.7.7">
-<link rel="stylesheet" href="home-fx.css?v=1.6.5.5">
+<link rel="stylesheet" href="style.css?v=1.8.0">
+<link rel="stylesheet" href="home-fx.css?v=1.8.0">
 <link rel="stylesheet" href="dist-fx.css?v=1.6.5.5">
 </head>
 <body>
@@ -39,6 +39,7 @@ try {
         <span class="mode-sep" aria-hidden="true"></span>
         <button data-mode="orphan">残留</button>
         <button data-mode="junk">缓存</button>
+        <button data-mode="startup">启动项</button>
         <button data-mode="uninstall">卸载</button>
         <button data-mode="usage">隐私</button>
         <button data-mode="large">大文件</button>
@@ -134,7 +135,7 @@ try {
               <span class="hero-sep"></span>
               <span class="hero-size" id="home-size">—</span>
             </div>
-            <div class="hero-sub" id="home-sub">五个页面都在这里，先看总量，再决定从哪儿下手</div>
+            <div class="hero-sub" id="home-sub">六个页面都在这里，先看总量，再决定从哪儿下手</div>
           </div>
           <div class="hero-right">
             <button class="scan-all" id="scan-all">全部重扫</button>
@@ -198,9 +199,9 @@ try {
   </div>
 </div>
 <script src="bridge.js?v=1.6.5.5"></script>
-<script src="home-fx.js?v=1.6.5.5"></script>
+<script src="home-fx.js?v=1.8.0"></script>
 <script src="dist-fx.js?v=1.6.5.5"></script>
-<script src="history-fx.js?v=1.7.7"></script>
-<script src="app.js?v=1.7.7"></script>
+<script src="history-fx.js?v=1.8.0"></script>
+<script src="app.js?v=1.8.0"></script>
 </body>
 </html>

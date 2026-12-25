@@ -17,9 +17,9 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import core  # noqa: E402
 import junk
-import launchd  # noqa: E402
 import large  # noqa: E402
 import spacehistory  # noqa: E402
+import startup  # noqa: E402
 import uninstall  # noqa: E402
 import usage  # noqa: E402
 
@@ -81,28 +81,17 @@ def write_state(path, payload):
 
 
 def _run_orphan_full(state):
-    """残留扫描 + 失效开机项。
+    """残留扫描。
 
-    开机项放在最后追加：它只读 plist，秒级完成，不会拖慢原来的扫描；
-    同一路径若已出现在残留结果里，就用这条更精确的替换掉（核心扫描只会
-    给出「残留开机启动项」，而这里能说出到底指向哪个已消失的程序）。
+    失效开机项已经迁到独立的「启动项」模块，这里不再重复追加，
+    避免同一项在残留页和启动项页各出现一次。
     """
     core.run_scan(state)
-    try:
-        extra = launchd.scan_launch_items()
-    except Exception:  # noqa: BLE001  开机项检查失败绝不能拖垮残留扫描
-        return
-    if not extra:
-        return
-    paths = {it["path"] for it in extra}
-    state.items = [it for it in state.items if it["path"] not in paths] + extra
-    state.items.sort(key=lambda x: -x["sizeBytes"])
-    state.status = "扫描完成：发现 %d 项残留" % len(state.items)
 
 
 def main():
     if len(sys.argv) < 2:
-        print("usage: scan.py <state-file> [--mode orphan|junk|uninstall|usage|large]",
+        print("usage: scan.py <state-file> [--mode orphan|junk|startup|uninstall|usage|large]",
               file=sys.stderr)
         return 2
 
@@ -123,6 +112,9 @@ def main():
     elif mode == "usage":
         state = usage.UsageState()
         target = usage.run_usage_scan
+    elif mode == "startup":
+        state = startup.StartupState()
+        target = startup.run_startup_scan
     elif mode == "large":
         state = large.LargeState()
         quick = ("--quick" in sys.argv) or os.environ.get("AGENTCLEAR_LARGE_QUICK") == "1"

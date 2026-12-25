@@ -225,7 +225,8 @@
 - (BOOL)isTrustedScannedPath:(NSString *)path {
     NSArray *states = @[
         self.orphanState ?: @{}, self.junkState ?: @{}, self.uninstallState ?: @{},
-        self.usageState ?: @{}, self.largeState ?: @{}, self.state ?: @{},
+        self.usageState ?: @{}, self.startupState ?: @{}, self.largeState ?: @{},
+        self.state ?: @{},
     ];
     return ACPathMatchesStateItems(path, states);
 }
@@ -335,6 +336,25 @@
     if (![paths isKindOfClass:[NSArray class]] || paths.count == 0) {
         [self reply:ident payload:@{@"ok": @NO, @"error": @"没有选中项"}];
         return;
+    }
+
+    // 只读项（如 /Library 下的全局启动项）只展示，原生侧直接拒绝删除。
+    NSMutableSet<NSString *> *readOnlyPaths = [NSMutableSet set];
+    for (NSDictionary *it in self.state[@"items"]) {
+        if ([it isKindOfClass:[NSDictionary class]] &&
+            [it[@"readOnly"] boolValue] &&
+            [it[@"path"] isKindOfClass:[NSString class]]) {
+            [readOnlyPaths addObject:it[@"path"]];
+        }
+    }
+    for (id p in paths) {
+        if ([p isKindOfClass:[NSString class]] && [readOnlyPaths containsObject:p]) {
+            [self reply:ident payload:@{
+                @"ok": @NO,
+                @"error": @"其中包含只读的系统级启动项，ClearGent 不会删除它。",
+            }];
+            return;
+        }
     }
 
     // 「建议保留」项（游戏存档/用户档案等）默认锁定，前端必须在用户显式解锁后
@@ -659,7 +679,7 @@
         NSString *modeRaw = it[@"mode"] ?: self.mode ?: @"";
         NSDictionary *riskNames = @{@"safe": @"可安全清理", @"caution": @"需确认", @"protected": @"建议保留"};
         NSDictionary *modeNames = @{@"junk": @"缓存", @"orphan": @"残留", @"uninstall": @"卸载",
-                                    @"usage": @"记录", @"large": @"大文件"};
+                                    @"usage": @"记录", @"large": @"大文件", @"startup": @"启动项"};
         NSString *risk = riskNames[riskRaw] ?: riskRaw;
         NSString *mode = modeNames[modeRaw] ?: modeRaw;
         NSString *desc = it[@"whatItIs"] ?: @"";

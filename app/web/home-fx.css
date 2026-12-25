@@ -162,7 +162,7 @@
 
 .hfx-steps {
   display: grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+  grid-template-columns: repeat(6, minmax(0, 1fr));
   gap: 8px;
   margin-top: 14px;
 }
@@ -259,7 +259,7 @@
 .hfx-feed-grid {
   flex: 1; min-height: 0;
   display: grid;
-  grid-template-columns: repeat(5, minmax(0,1fr));
+  grid-template-columns: repeat(6, minmax(0,1fr));
   gap: 9px;
 }
 .hfx-chip {
@@ -300,10 +300,11 @@
   box-shadow: 0 10px 24px rgba(0,0,0,.28);
 }
 .hfx-planet[data-i="0"] { top: 0; left: 100px; }
-.hfx-planet[data-i="1"] { top: 76px; right: 0; }
-.hfx-planet[data-i="2"] { bottom: 16px; right: 30px; }
-.hfx-planet[data-i="3"] { bottom: 16px; left: 30px; }
-.hfx-planet[data-i="4"] { top: 76px; left: 0; }
+.hfx-planet[data-i="1"] { top: 34px; right: 2px; }
+.hfx-planet[data-i="2"] { bottom: 34px; right: 2px; }
+.hfx-planet[data-i="3"] { bottom: 0; left: 100px; }
+.hfx-planet[data-i="4"] { bottom: 34px; left: 2px; }
+.hfx-planet[data-i="5"] { top: 34px; left: 2px; }
 .hfx-planet.active { box-shadow: 0 0 0 5px color-mix(in srgb, var(--c) 10%, transparent), 0 0 28px color-mix(in srgb, var(--c) 26%, transparent); }
 .hfx-orbit-core {
   position: absolute; width: 104px; height: 104px; border-radius: 50%;
@@ -421,7 +422,7 @@
 .hfx-matrix-path b { color: var(--accent); font-weight: 650; }
 .hfx-matrix-canvas-wrap { flex: 1; min-height: 118px; display: flex; align-items: center; }
 .hfx-matrix canvas { width: 100%; height: auto; max-height: 168px; display: block; }
-.hfx-matrix-cats { display: grid; grid-template-columns: repeat(5, minmax(0,1fr)); gap: 9px; }
+.hfx-matrix-cats { display: grid; grid-template-columns: repeat(6, minmax(0,1fr)); gap: 9px; }
 .hfx-mcat {
   --c: var(--accent);
   min-width: 0;
@@ -851,4 +852,4 @@
     radial-gradient(90% 120% at 50% 100%, color-mix(in srgb, var(--accent) 10%, transparent), transparent 60%),
     linear-gradient(180deg, rgba(var(--bg-rgb), .55), rgba(var(--bg-rgb), .16));
 }
-.hfx-vis-cats { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 9px; }
+.hfx-vis-cats { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 9px; }

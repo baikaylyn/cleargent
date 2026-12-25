@@ -84,7 +84,7 @@
     double percent = 0;
     if (busy) {
         if (self.batchActive) {
-            NSArray *modes = @[@"orphan", @"junk", @"uninstall", @"usage", @"large"];
+            NSArray *modes = @[@"orphan", @"junk", @"startup", @"uninstall", @"usage", @"large"];
             NSUInteger idx = [modes indexOfObject:self.scanMode ?: @""];
             if (idx == NSNotFound) idx = 0;
             percent = ((double)idx + MAX(0, MIN(1, progress))) / (double)modes.count;

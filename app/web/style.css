@@ -58,6 +58,7 @@
 /* 四个模块各有色彩身份，body[data-mode] 由 JS 写入，整窗强调色跟着换 */
 body[data-mode="orphan"]    { --accent: #5b8cff; --accent-2: #8b5cf6; }
 body[data-mode="junk"]      { --accent: #f5a524; --accent-2: #ff7a45; }
+body[data-mode="startup"]   { --accent: #38bdf8; --accent-2: #0284c7; }
 body[data-mode="uninstall"] { --accent: #ff6b70; --accent-2: #e5484d; }
 body[data-mode="usage"]     { --accent: #a78bfa; --accent-2: #7c5cff; }
 
@@ -1283,6 +1284,7 @@ footer::before {
 
 .mode-tabs button[data-mode="orphan"]    { --tab: #5b8cff; }
 .mode-tabs button[data-mode="junk"]      { --tab: #f5a524; }
+.mode-tabs button[data-mode="startup"]   { --tab: #38bdf8; }
 .mode-tabs button[data-mode="uninstall"] { --tab: #ff6b70; }
 .mode-tabs button[data-mode="usage"]     { --tab: #a78bfa; }
 .mode-tabs button[data-mode="large"]     { --tab: #2fd6a3; }
@@ -2162,7 +2164,7 @@ input[type="search"] { min-width: 96px; }
   }
 }
 
-/* ---------------- 主页：五个页面的总览 ---------------- */
+/* ---------------- 主页：六个页面的总览 ---------------- */
 /* 主页强调色用青绿：它不属于任何一个分区，是「看全局」的位置 */
 body[data-mode="home"] { --accent: #37d3c0; --accent-2: #4f8dff; }
 
@@ -2272,7 +2274,8 @@ body[data-mode="home"] { --accent: #37d3c0; --accent-2: #4f8dff; }
 
 .home-cards {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(176px, 1fr));
+  /* 六个分区固定三列两行，避免 5+1 的落单卡片；窄窗再由 1120 断点保持三列自适应 */
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 12px;
 }
 
@@ -2307,6 +2310,7 @@ body[data-mode="home"] { --accent: #37d3c0; --accent-2: #4f8dff; }
 /* 每张卡沿用对应页面的颜色身份，不另外发明一套色 */
 .hcard[data-mode="orphan"]    { --hc: #5b8cff; }
 .hcard[data-mode="junk"]      { --hc: #f5a524; }
+.hcard[data-mode="startup"]   { --hc: #38bdf8; }
 .hcard[data-mode="uninstall"] { --hc: #ff6b70; }
 .hcard[data-mode="usage"]     { --hc: #a78bfa; }
 .hcard[data-mode="large"]     { --hc: #37d3c0; }
@@ -2765,6 +2769,7 @@ main.is-swapping { animation: main-swap .36s cubic-bezier(.22, 1, .36, 1); }
 }
 
 /* ---------------- 大文件：补齐自身强调色，和页签/主页卡片对齐 ---------------- */
+body[data-mode="startup"] { --accent: #38bdf8; --accent-2: #0284c7; }
 body[data-mode="large"] { --accent: #2fd6a3; --accent-2: #37d3c0; }
 
 /* ---------------- 顶栏分组 ---------------- */
@@ -2936,8 +2941,8 @@ body[data-mode="large"] { --accent: #2fd6a3; --accent-2: #37d3c0; }
   body:not([data-mode="home"]) .sh-pill-arrow { display: none; }
 }
 
-/* 窄窗口：非首页顶栏折成两行，第一行品牌+分区+历史，第二行统计+视图+搜索+扫描 */
-@media (max-width: 1120px) {
+/* 中等窗口：大文件页控件最多，提前把非首页顶栏折成两行，避免右侧「重新扫描」被裁切 */
+@media (max-width: 1340px) {
   body:not([data-mode="home"]) header { flex-wrap: wrap; row-gap: 8px; padding-top: 10px; padding-bottom: 10px; }
   body:not([data-mode="home"]) .header-primary { flex: 1 1 100%; }
   body:not([data-mode="home"]) .header-secondary {
@@ -2947,6 +2952,10 @@ body[data-mode="large"] { --accent: #2fd6a3; --accent-2: #37d3c0; }
     flex-wrap: wrap;
     row-gap: 6px;
   }
+}
+
+/* 窄窗口：主页卡片保持三列自适应 */
+@media (max-width: 1120px) {
   .home-cards { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
 
