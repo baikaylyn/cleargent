@@ -12,6 +12,7 @@
 
 from __future__ import annotations
 
+import errno
 import os
 import shutil
 import subprocess
@@ -137,6 +138,23 @@ RECORDS = [
 ]
 
 
+def _fda_blocked(path: str) -> bool:
+    """当前进程是否被 macOS 隐私保护挡住（需要完全磁盘访问权限）。
+
+    系统最近项目列表（com.apple.sharedfilelist）和 Safari 数据在未授权时会返回
+    EPERM/EACCES；stat/lstat 仍可能成功，所以这里实际尝试读一下内容。
+    """
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            os.listdir(path)
+        else:
+            with open(path, "rb") as fh:
+                fh.read(1)
+        return False
+    except OSError as exc:
+        return exc.errno in (errno.EACCES, errno.EPERM)
+
+
 def _human(n: int) -> str:
     v = float(n)
     for unit in ("B", "KB", "MB", "GB", "TB"):
@@ -233,6 +251,9 @@ def _privacy_item(rel, name, kind, what, why, need_app, running_names):
         note = "「%s」正在运行，先退出它再清，否则记录会被重新写回。" % need_app
 
     evidence = _children(path) if is_dir else ["%s · %s" % (name, _human(size))]
+    blocked = _fda_blocked(path)
+    if blocked and "完全磁盘访问权限" not in note:
+        note = note + " 受 macOS 隐私保护：需要先在系统设置里给 ClearGent 授予「完全磁盘访问权限」才能清理。"
     return {
         "name": name,
         "path": path,
@@ -252,6 +273,7 @@ def _privacy_item(rel, name, kind, what, why, need_app, running_names):
         "evidence": evidence or ["记录文件"],
         "appName": need_app,
         "running": busy,
+        "needsFda": blocked,
         "defaultSelect": False,
         "mode": "usage",
     }
@@ -278,6 +300,10 @@ def run_usage_scan(state: UsageState):
                 size, approx = _size(path)
                 mtime = core.mtime_of(path) or 0
                 age_days = int(max(0, (time.time() - mtime) / DAY)) if mtime else 9999
+                blocked = _fda_blocked(path)
+                why_here = why
+                if blocked:
+                    why_here = why + " 受 macOS 隐私保护：需要先在系统设置里给 ClearGent 授予「完全磁盘访问权限」才能清理。"
                 found.append({
                     "name": name,
                     "path": path,
@@ -285,18 +311,19 @@ def run_usage_scan(state: UsageState):
                     "sizeApprox": approx,
                     "mtime": mtime,
                     "ageDays": age_days,
-                    "risk": "safe",
+                    "risk": "caution" if blocked else "safe",
                     "kind": kind,
                     "category": "usage",
                     "location": "usageRecords",
                     "locationShort": "使用记录",
                     "whatItIs": what,
-                    "whyLeft": why,
+                    "whyLeft": why_here,
                     "confidence": "high",
                     "evidence": _children(path) or ["记录文件"],
                     "appName": "",
                     "running": False,
-                    "defaultSelect": True,
+                    "needsFda": blocked,
+                    "defaultSelect": not blocked,
                     "mode": "usage",
                 })
             state.items = list(found)

@@ -7,7 +7,10 @@ ClearGent 纯函数回归测试（期 0 安全网）。
 运行：./verify.sh   （或 PYTHONPATH=app python3 -m unittest discover -s tests）
 """
 
+import errno
+import tempfile
 import unittest
+from unittest import mock
 
 import core
 import junk
@@ -280,3 +283,22 @@ class TestTmpIntermediateRules(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
+
+class TestFdaBlocked(unittest.TestCase):
+    def test_readable_file_not_blocked(self):
+        with tempfile.NamedTemporaryFile() as fh:
+            self.assertFalse(usage._fda_blocked(fh.name))
+
+    def test_missing_path_not_blocked(self):
+        self.assertFalse(usage._fda_blocked("/tmp/cleargent-no-such-file-xyz"))
+
+    def test_tcc_denied_file_blocked(self):
+        with mock.patch("builtins.open", side_effect=PermissionError(errno.EPERM, "denied")):
+            self.assertTrue(usage._fda_blocked("/tmp/protected.sfl3"))
+
+    def test_tcc_denied_directory_blocked(self):
+        with mock.patch("usage.os.path.isdir", return_value=True), \
+             mock.patch("usage.os.path.islink", return_value=False), \
+             mock.patch("usage.os.listdir", side_effect=PermissionError(errno.EPERM, "denied")):
+            self.assertTrue(usage._fda_blocked("/tmp/protected-dir"))
+

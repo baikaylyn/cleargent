@@ -203,6 +203,7 @@ function isLarge() {
 
 // 大文件模式细分项：给备份状态一个中文名；summaryOnly 只是汇总说明，不能勾选/删除
 function itemStatusLabel(it) {
+  if (it && it.needsFda) return "需授权";
   if (it && isLarge() && it.backupState && BACKUP_LABEL[it.backupState]) {
     return BACKUP_LABEL[it.backupState];
   }
@@ -270,6 +271,7 @@ function riskLabel(key) {
 }
 
 function riskFull(key, it) {
+  if (it && it.needsFda) return "需完全磁盘访问权限";
   if (isStartup()) {
     if (isLoginItem(it)) {
       if (key === "safe") return "失效 · 可移除";
@@ -1625,9 +1627,10 @@ function render() {
       : (isUsage()
         ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
            和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>
-           第一层默认勾选，清了只是列表变空；第二层标成「需确认」、默认不勾，
+           第一层里当前可访问的记录默认勾选，清了只是列表变空；被 macOS 隐私保护挡住、需要「完全磁盘访问权限」的项标成「需授权」，
+           点击清理时会先引导到系统设置授权；第二层标成「需确认」、默认不勾，
            因为它们清掉就找不回，浏览器在跑时还会被重新写回，先退出再清。<br><br>
-           不碰账号、密码、书签、.ssh 密钥和 TCC 权限库；删除仍先进入废纸篓，可撤销。`
+           不碰账号、密码、书签、.ssh 密钥和 TCC 权限库；删除仍先进入废纸篓，可撤销；Safari 记录和系统最近使用列表需先给 ClearGent 完全磁盘访问权限。`
         : `只列出在系统中找不到对应应用的数据。<br><br>
            所有删除都进废纸篓，可随时恢复。<br><br>
            系统组件一律不列出。`))));
@@ -2391,25 +2394,30 @@ async function loadTrashInfo() {
   }
 }
 
-async function promptFullDiskAccess() {
+async function promptFullDiskAccess(onGranted, reason) {
   const ok = await askConfirm({
     title: "需要完全磁盘访问权限",
-    body: `macOS 不允许应用直接读取或清空废纸篓。<br><br>
+    body: reason || `macOS 不允许应用直接读取或清空废纸篓。<br><br>
       点「打开设置」后，在「隐私与安全性 › 完全磁盘访问权限」里勾选 ClearGent，
       回到这里会自动重新检测。<br><br>当前不会删除任何文件。`,
     okLabel: "打开设置",
   });
   if (!ok) return;
   await fetch("/api/openSettings", { method: "POST" });
-  await waitForPermission();
+  await waitForPermission(onGranted);
 }
 
 // 授权后系统可能不会立刻把权限交给已运行的进程，这里轮询重试，避免用户以为「授权了也没用」
-async function waitForPermission() {
+async function waitForPermission(onGranted) {
   for (let i = 0; i < 30; i++) {
     await new Promise((r) => setTimeout(r, 2000));
     await loadTrashInfo();
     if (state.trash && state.trash.exact) {
+      if (onGranted) {
+        setResult("已获得完全磁盘访问权限，继续清理…", false);
+        onGranted();
+        return;
+      }
       setResult("已获得权限，继续清空…", false);
       await emptyTrashFlow();
       return;
@@ -2468,6 +2476,18 @@ async function trashPaths(itemPaths) {
   if (!included.length) {
     setResult("这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
     return;
+  }
+  // 系统最近使用列表 / Safari 记录受 macOS 隐私保护：没有完全磁盘访问权限时
+  // 直接去删会被 TCC 拦下（Finder 也会弹「没有访问许可」），先引导授权再继续。
+  if (included.some((i) => i.needsFda)) {
+    if (!state.trash) await loadTrashInfo();
+    if (!(state.trash && state.trash.exact)) {
+      await promptFullDiskAccess(() => trashPaths(itemPaths),
+        `这条记录受 macOS 隐私保护（最近使用列表 / Safari 数据），需要「完全磁盘访问权限」才能清理。<br><br>
+         点「打开设置」后，在「隐私与安全性 › 完全磁盘访问权限」里勾选 ClearGent，
+         回到这里会自动继续；也可以先不清理，不会删除任何文件。`);
+      return;
+    }
   }
   const paths = included.map((i) => i.path);
   // 虚拟汇总项（例如已核对备份的安装包快照）删除时展开成真实 memberPaths；
