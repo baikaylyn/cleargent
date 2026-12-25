@@ -208,6 +208,17 @@
     for (id raw in paths) {
         if (![raw isKindOfClass:[NSString class]]) continue;
         NSString *p = raw;
+        if ([p hasPrefix:@"loginitem:"]) {
+            NSString *loginName = [p substringFromIndex:@"loginitem:".length];
+            if (ACRemoveLoginItemNamed(loginName)) {
+                [results addObject:@{@"path": p, @"ok": @YES}];
+                [removed addObject:p];
+            } else {
+                [results addObject:@{@"path": p, @"ok": @NO,
+                                     @"error": @"移出登录项失败（可能已在系统设置中移除）"}];
+            }
+            continue;
+        }
         if (![fm fileExistsAtPath:p]) {
             [results addObject:@{@"path": p, @"ok": @NO, @"error": @"路径不存在"}];
             continue;

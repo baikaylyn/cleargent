@@ -238,6 +238,8 @@
 
 - (BOOL)isAllowedPath:(NSString *)path {
     if (![path isKindOfClass:[NSString class]] || path.length == 0) return NO;
+    // 登录项用 loginitem:<名字> 作为标识；只允许当前扫描结果里真实列出的登记项
+    if ([path hasPrefix:@"loginitem:"]) return [self isTrustedScannedPath:path];
     NSString *real = ACCanonicalTempPath(path);
     if ([self isSelfApplicationPath:real]) return NO;
     if ([self isTrustedScannedPath:real]) return YES;

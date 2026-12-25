@@ -207,7 +207,10 @@ function itemStatusLabel(it) {
     return BACKUP_LABEL[it.backupState];
   }
   if (isStartup()) {
-    return { safe: "可清理", caution: "使用中", protected: "只读" }[it && it.risk] || "";
+    if (isLoginItem(it)) {
+      return it.risk === "safe" ? "可移除" : (it.risk === "caution" ? "登录项" : "只读");
+    }
+    return { safe: "可清理", caution: "使用中", protected: "只读" }[it.risk] || "";
   }
   return RISK_LABEL[it.risk] || "";
 }
@@ -237,6 +240,10 @@ function isStartup() {
   return state.mode === "startup";
 }
 
+function isLoginItem(it) {
+  return !!(it && it.itemType === "loginItem");
+}
+
 function isHome() {
   return state.mode === "home";
 }
@@ -264,6 +271,10 @@ function riskLabel(key) {
 
 function riskFull(key, it) {
   if (isStartup()) {
+    if (isLoginItem(it)) {
+      if (key === "safe") return "失效 · 可移除";
+      if (key === "caution") return "登录项 · 需确认";
+    }
     if (key === "safe") {
       const kind = (it && it.kind) || "";
       if (kind.includes("停用")) return "已停用 · 可清理";
@@ -481,9 +492,9 @@ function renderList() {
     const sub = [it.kind];
     if (isStartup() && it.locationShort && it.locationShort !== it.kind) sub.push(it.locationShort);
     if (it.appName && it.appName !== it.name) sub.push(it.appName);
-    sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
+    if (it.mtime) sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
     if (it.running) sub.push("运行中");
-    const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
+    const sizeText = isLoginItem(it) ? "登录项" : ((it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes));
     const checkHTML = readOnly
       ? `<div class="check locked readonly" title="汇总说明项，只用于展示，不能直接删除">${LOCK_SVG}</div>`
       : `<div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
@@ -939,7 +950,7 @@ function renderDetail() {
       ${it.running ? '<span class="chip warn">运行中</span>' : ""}
       ${it.ageDays !== undefined && it.ageDays < 30 ? '<span class="chip">30 天内改动</span>' : ""}
       ${confWarn ? '<span class="chip warn">归属不确定</span>' : ""}
-      <span class="detail-meta">${sizeText} · ${formatDate(it.mtime)} ${daysAgoText(it.mtime)}${isJunk() ? "" : ` · 置信度 ${CONF_LABEL[it.confidence] || "—"}`}</span>
+      <span class="detail-meta">${isLoginItem(it) ? "系统「登录时打开」登记" : `${sizeText} · ${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`}${isJunk() ? "" : ` · 置信度 ${CONF_LABEL[it.confidence] || "—"}`}</span>
     </div>
 
     <div class="blocks">
@@ -968,12 +979,12 @@ function renderDetail() {
       </div>` : ""}
       <div class="block full">
         <div class="k">路径</div>
-        <div class="v mono">${esc(it.revealPath || it.path)}</div>
+        <div class="v mono">${esc(isLoginItem(it) ? (it.revealPath || "登录时打开登记（应用文件已不存在）") : (it.revealPath || it.path))}</div>
       </div>
     </div>
 
     <div class="detail-actions">
-      <button id="reveal-btn">在 Finder 中显示</button>
+      ${(!isLoginItem(it) || it.revealPath) ? '<button id="reveal-btn">在 Finder 中显示</button>' : ''}
       ${isJunk() ? '<button class="ghost" id="whitelist-one">加入白名单</button>' : ""}
       ${readOnly ? `
         <span class="hint">${it.readOnly && !it.summaryOnly ? "系统/全局项由管理员拥有，ClearGent 只读展示、不会删除；可在系统设置中管理" : "这是汇总说明项，不能直接删除；请选择对应的可清理子项"}</span>
@@ -981,7 +992,7 @@ function renderDetail() {
         <button class="danger" id="unlock-one">解锁后可删除</button>
         <span class="hint">默认锁定：${esc(it.kind || "建议保留")}；解锁并确认风险后可移到废纸篓</span>
       ` : `
-        <button class="danger" id="trash-one">移到废纸篓</button>
+        <button class="danger" id="trash-one">${isLoginItem(it) ? "移出登录时打开" : "移到废纸篓"}</button>
         ${unlockedProtected ? `
           <button class="ghost" id="relock-one">恢复锁定</button>
           <span class="hint unlocked-hint">已解锁：删除进入废纸篓可恢复，存档类数据建议先备份</span>
@@ -991,7 +1002,8 @@ function renderDetail() {
       <button class="ghost" id="close-detail">收起</button>
     </div>`;
 
-  el("reveal-btn").onclick = () => reveal(it.revealPath || it.path);
+  const revealBtn = el("reveal-btn");
+  if (revealBtn) revealBtn.onclick = () => reveal(it.revealPath || it.path);
   el("close-detail").onclick = () => { state.inspecting = null; render(); };
   const white = el("whitelist-one");
   if (white) white.onclick = () => addWhitelist(it.path);
@@ -1242,11 +1254,16 @@ function renderFooter() {
   btn.style.display = "";
 
   if (total.length) {
-    el("sel-info").textContent = `已选 ${total.length} 项 · ${formatSize(size)}`;
+    const loginOnly = total.every(isLoginItem);
+    el("sel-info").textContent = loginOnly
+      ? `已选 ${total.length} 项登录项`
+      : (size ? `已选 ${total.length} 项 · ${formatSize(size)}` : `已选 ${total.length} 项`);
     btn.disabled = false;
+    btn.textContent = loginOnly ? "移出登录项" : "移到废纸篓";
   } else {
     el("sel-info").textContent = "";
     btn.disabled = true;
+    btn.textContent = "移到废纸篓";
   }
 
   const all = selectAllTargets();
@@ -1601,9 +1618,10 @@ function render() {
            标为「放心清理」的绿色条目，已在详情里写明可清理的依据（已安装、重复副本、更新缓存、已解压压缩包、旧构建包或沙盒回收站），删掉不影响当前应用与项目文件。<br><br>
            完整扫描结束会写入「空间历史」并标记本次新增/变大的条目；「只看常用目录」的快速扫描不参与历史对比。`
       : (isStartup()
-        ? `单独管理启动项与登录项：列出当前用户与全局的 LaunchAgents / LaunchDaemons、已停用的 plist 备份和旧式登录项。<br><br>
+        ? `单独管理启动项与登录项：列出当前用户与全局的 LaunchAgents / LaunchDaemons、已停用的 plist 备份、旧式登录项，以及「系统设置 → 通用 → 登录项与扩展 → 登录时打开」里的登记项。<br><br>
            指向程序已经不存在的「失效启动项」标为「可清理」并默认勾选；程序仍在的用户级启动项标为「使用中」，默认不勾，确认后可移入废纸篓；/Library 下的全局项归管理员所有，只读展示、不会删除。<br><br>
-           新版 macOS「系统设置 → 通用 → 登录项」的 BTM 登记和「隐私与安全性」里的辅助功能 / 本地网络权限由系统保护，本页不直接读取或改写；所有删除先进废纸篓，可撤销。`
+           「登录时打开」列表直接读取系统登记：目标应用已不存在但登记仍在的「失效登录项」标为「可移除」并默认勾选，移出只清登记、不删应用文件；应用仍在的登录项标为「登录项」，确认后可移出。<br><br>
+           「允许在后台」（BTM）和「隐私与安全性」里的权限记录（辅助功能、本地网络等）由系统私有接口和 TCC 保护，本页不直接读取或改写；plist 类删除先进废纸篓，可撤销。`
       : (isUsage()
         ? `两层内容：系统的「最近使用」（最近的应用、文件、服务器与主机、各应用的最近文档、下载来源）
            和更直接暴露个人行为的痕迹——Safari 浏览历史、最近关闭的标签、终端命令历史、SSH 连过的主机。<br><br>
@@ -2457,6 +2475,10 @@ async function trashPaths(itemPaths) {
   const sendPaths = Array.from(new Set(included.flatMap((i) =>
     (Array.isArray(i.memberPaths) && i.memberPaths.length) ? i.memberPaths : [i.path])));
   const size = included.reduce((s, i) => s + i.sizeBytes, 0);
+  const loginCount = included.filter(isLoginItem).length;
+  const fileCount = included.length - loginCount;
+  const allLogin = loginCount > 0 && fileCount === 0;
+  const mixed = loginCount > 0 && fileCount > 0;
 
   const names = included.slice(0, 3);
   const preview = names.map((i) => `· ${esc(i.name)}`).join("<br>");
@@ -2465,17 +2487,26 @@ async function trashPaths(itemPaths) {
   const protectedWarn = hasProtected
     ? `<br><b style="color:var(--protected)">其中包含已解锁的「建议保留」数据（可能是存档/档案），请确认已有备份。</b>`
     : "";
-  const memberNote = sendPaths.length !== included.length
+  const memberNote = fileCount && sendPaths.length !== included.length
     ? `<br>将删除其中 ${sendPaths.length} 个已核对备份的实际文件。` : "";
+  const loginNote = loginCount
+    ? `<br>${loginCount} 项登录项将从「登录时打开」列表移除，<b>不会删除应用文件</b>，之后可在系统设置中重新添加。`
+    : "";
+  const fileNote = fileCount
+    ? `<br>共 <b>${formatSize(size)}</b>。${memberNote}<br>文件进入废纸篓后可随时恢复。`
+    : "";
+  const title = allLogin
+    ? `移出登录时打开 ${included.length} 项`
+    : (mixed ? `移除 ${included.length} 项` : `移到废纸篓 ${included.length} 项`);
 
   const ok = await askConfirm({
-    title: `移到废纸篓 ${included.length} 项`,
-    body: `${preview}${more}<br><br>共 <b>${formatSize(size)}</b>。${memberNote}<br>文件进入废纸篓后可随时恢复。${protectedWarn}`,
-    okLabel: "移到废纸篓",
+    title,
+    body: `${preview}${more}${loginNote}${fileNote}${protectedWarn}`,
+    okLabel: allLogin ? "移出登录项" : (mixed ? "确认移除" : "移到废纸篓"),
   });
   if (!ok) return;
 
-  setResult("正在移到废纸篓…", false);
+  setResult(allLogin ? "正在移出登录项…" : (mixed ? "正在移除…" : "正在移到废纸篓…"), false);
   try {
     const res = await fetch("/api/trash", {
       method: "POST",
@@ -2490,7 +2521,11 @@ async function trashPaths(itemPaths) {
     const failed = (data.results || []).filter((r) => !r.ok);
     if (data.batchId) state.lastBatchId = data.batchId;
     if (failed.length) {
-      setResult(`${data.removed} 个文件已移除，${failed.length} 个失败：${failed[0].error}`, true);
+      setResult(`${data.removed} 项已移除，${failed.length} 项失败：${failed[0].error}`, true);
+    } else if (allLogin) {
+      setResult(`已移出 ${data.removed} 项登录项，下次登录不会再自动打开`, false);
+    } else if (mixed) {
+      setResult(`已处理 ${data.removed} 项：登录项已移出，文件已移到废纸篓`, false);
     } else {
       setResult(`已将 ${data.removed} 个文件移到废纸篓，可点「撤销上次清理」恢复`, false);
     }

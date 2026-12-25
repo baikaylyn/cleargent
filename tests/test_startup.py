@@ -45,6 +45,7 @@ class TestStartup(unittest.TestCase):
             legacy=self.legacy,
             disabled_map=disabled or {},
             running_labels=running or set(),
+            login_items=[],
         )
 
     def test_missing_program_is_safe_and_selected(self):
@@ -143,6 +144,36 @@ class TestStartup(unittest.TestCase):
                      self.program)
         self.assertEqual([i["risk"] for i in self._scan()],
                          ["safe", "caution", "protected"])
+
+
+    def test_login_items_stale_and_live(self):
+        items = startup.scan_startup_items(
+            user_agents=self.user_agents,
+            user_daemons=self.user_daemons,
+            global_agents=self.global_agents,
+            global_daemons=self.global_daemons,
+            legacy=self.legacy,
+            disabled_map={},
+            running_labels=set(),
+            login_items=[
+                {"name": "GoneApp", "path": "", "status": -43},
+                {"name": "LiveApp", "path": self.program, "status": 0},
+            ],
+        )
+        by_name = {i["name"]: i for i in items}
+        gone = by_name["GoneApp"]
+        self.assertEqual(gone["risk"], "safe")
+        self.assertTrue(gone["defaultSelect"])
+        self.assertEqual(gone["kind"], "失效登录项")
+        self.assertEqual(gone["itemType"], "loginItem")
+        self.assertEqual(gone["location"], "loginItems")
+        self.assertEqual(gone["path"], "loginitem:GoneApp")
+        self.assertFalse(gone["readOnly"])
+        live = by_name["LiveApp"]
+        self.assertEqual(live["risk"], "caution")
+        self.assertFalse(live["defaultSelect"])
+        self.assertEqual(live["kind"], "登录时打开")
+        self.assertEqual(live["revealPath"], self.program)
 
 
 if __name__ == "__main__":

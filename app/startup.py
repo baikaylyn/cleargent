@@ -10,9 +10,10 @@
 
 安全边界：
 - 只读系统目录；删除仍由原生侧走废纸篓，且只允许移用户目录下的 plist；
+- 「登录时打开」通过 LSSharedFileList 读取/移除登记项（不删除应用本身）；
 - com.apple.* 的系统项跳过，避免把系统组件列成可清理项；
-- 新版 macOS 的「登录项」BTM 数据库受系统保护，这里不直接读取，也不碰 TCC
-  权限库，只展示能从 LaunchAgents / LaunchDaemons / 旧式 loginitems 读到的项。
+- 新版 macOS 的「允许在后台」BTM 数据库与 TCC 权限库受系统保护，这里不直接读取，
+  只展示能从 LaunchAgents / LaunchDaemons / LSSharedFileList 读到的项。
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ import plistlib
 import re
 import subprocess
 import time
+import ctypes
+from ctypes import POINTER, byref, c_bool, c_long, c_uint32, c_void_p
 
 import core
 
@@ -34,7 +37,7 @@ GLOBAL_DAEMONS = "/Library/LaunchDaemons"
 # macOS 13 之前的旧式登录项；新版系统改用受保护的 btm 数据库
 LEGACY_LOGIN_ITEMS = os.path.join(HOME, "Library", "Preferences", "com.apple.loginitems.plist")
 
-RULES_VERSION = 1
+RULES_VERSION = 2
 MAX_ITEMS = 200
 
 _DISABLED_RE = re.compile(r'^\s*"?([^"=]+?)"?\s*=>\s*(enabled|disabled)\s*$')
@@ -239,6 +242,145 @@ def _make_item(path: str, label: str, program: str, scope: str, kind_word: str,
     }
 
 
+LOGIN_ITEM_PREFIX = "loginitem:"
+
+
+def _session_login_items() -> list:
+    """读取「系统设置 → 通用 → 登录项与扩展 → 登录时打开」的登记项。
+
+    通过 CoreServices 的 LSSharedFileList（只读）拿到显示名与解析结果；
+    解析失败（状态非 0 或路径不存在）说明应用可能已卸载、只剩失效登记。
+    """
+    out = []
+    try:
+        lib = ctypes.CDLL("/System/Library/Frameworks/CoreServices.framework/CoreServices")
+        cf = ctypes.CDLL("/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation")
+        lib.LSSharedFileListCreate.restype = c_void_p
+        lib.LSSharedFileListCreate.argtypes = [c_void_p, c_void_p, c_void_p]
+        lib.LSSharedFileListCopySnapshot.restype = c_void_p
+        lib.LSSharedFileListCopySnapshot.argtypes = [c_void_p, POINTER(c_uint32)]
+        lib.LSSharedFileListItemResolve.restype = c_uint32
+        lib.LSSharedFileListItemResolve.argtypes = [c_void_p, c_uint32, POINTER(c_void_p), c_void_p]
+        lib.LSSharedFileListItemCopyDisplayName.restype = c_void_p
+        lib.LSSharedFileListItemCopyDisplayName.argtypes = [c_void_p]
+        cf.CFArrayGetCount.restype = c_long
+        cf.CFArrayGetCount.argtypes = [c_void_p]
+        cf.CFArrayGetValueAtIndex.restype = c_void_p
+        cf.CFArrayGetValueAtIndex.argtypes = [c_void_p, c_long]
+        cf.CFStringGetCString.restype = c_bool
+        cf.CFStringGetCString.argtypes = [c_void_p, ctypes.c_char_p, c_long, c_uint32]
+        cf.CFURLCopyFileSystemPath.restype = c_void_p
+        cf.CFURLCopyFileSystemPath.argtypes = [c_void_p, c_long]
+        cf.CFRelease.argtypes = [c_void_p]
+
+        def cfstr(ref):
+            if not ref:
+                return ""
+            buf = ctypes.create_string_buffer(4096)
+            cf.CFStringGetCString(ref, buf, 4096, 0x08000100)
+            return buf.value.decode("utf-8", "replace")
+
+        session_id = c_void_p.in_dll(lib, "kLSSharedFileListSessionLoginItems").value
+        lst = lib.LSSharedFileListCreate(None, session_id, None)
+        if not lst:
+            return out
+        seed = c_uint32(0)
+        arr = lib.LSSharedFileListCopySnapshot(lst, byref(seed))
+        if not arr:
+            return out
+        try:
+            for idx in range(cf.CFArrayGetCount(arr)):
+                item = cf.CFArrayGetValueAtIndex(arr, idx)
+                name_ref = lib.LSSharedFileListItemCopyDisplayName(item)
+                name = cfstr(name_ref)
+                if name_ref:
+                    cf.CFRelease(name_ref)
+                if not name:
+                    continue
+                url = c_void_p()
+                status = lib.LSSharedFileListItemResolve(item, 0, byref(url), None)
+                app_path = ""
+                if url.value:
+                    path_ref = cf.CFURLCopyFileSystemPath(url.value, 0)
+                    app_path = cfstr(path_ref)
+                    if path_ref:
+                        cf.CFRelease(path_ref)
+                    cf.CFRelease(url.value)
+                out.append({"name": name, "path": app_path, "status": int(status)})
+        finally:
+            cf.CFRelease(arr)
+            cf.CFRelease(lst)
+    except Exception:  # noqa: BLE001  读取失败不影响其它启动项
+        return out
+    return out
+
+
+def _make_login_item(entry: dict) -> dict:
+    name = str(entry.get("name") or "").strip()
+    app_path = str(entry.get("path") or "").strip()
+    status = int(entry.get("status") or 0)
+    exists = bool(app_path) and os.path.exists(app_path)
+    missing = (status != 0) or (not app_path) or (not exists)
+    pseudo = LOGIN_ITEM_PREFIX + name
+    if missing:
+        risk, kind = "safe", "失效登录项"
+        what = ("这是「系统设置 → 通用 → 登录项与扩展 → 登录时打开」里的登录项「%s」，"
+                "它指向的应用已经不存在了（应用卸载后登记没有一起清掉）。" % name)
+        why = ("应用卸载后登录项登记仍然残留，每次登录系统仍会尝试打开它。"
+               "移出登录项不会删除任何文件，也不会影响其它应用；需要时可在系统设置里重新添加。")
+        state_text = "目标不存在（解析状态 %d）" % status if status else "目标路径不存在"
+    else:
+        risk, kind = "caution", "登录时打开"
+        what = ("这是「系统设置 → 通用 → 登录项与扩展 → 登录时打开」里的登录项「%s」，"
+                "指向仍然存在的应用「%s」。" % (name, app_path))
+        why = ("应用仍然存在，当前设置为登录时自动打开。移出后下次登录不再自动打开，"
+               "但不会删除应用本身；需要时可在系统设置里重新添加。")
+        state_text = "应用存在"
+    evidence = []
+    if app_path:
+        evidence.append("应用路径：%s（%s）" % (app_path, "存在" if exists else "不存在"))
+    else:
+        evidence.append("应用路径：无法解析（应用可能已卸载）")
+    evidence.append("类型：登录时打开 · 来源：系统登录项（LSSharedFileList）")
+    evidence.append("状态：%s" % state_text)
+    return {
+        "id": pseudo,
+        "name": name,
+        "path": pseudo,
+        "revealPath": app_path if exists else "",
+        "location": "loginItems",
+        "locationTitle": "登录时打开",
+        "locationShort": "登录时打开",
+        "category": "startup",
+        "mode": "startup",
+        "itemType": "loginItem",
+        "sizeBytes": 0,
+        "mtime": 0,
+        "risk": risk,
+        "defaultSelect": risk == "safe",
+        "readOnly": False,
+        "kind": kind,
+        "whatItIs": what,
+        "whyLeft": why,
+        "confidence": "high",
+        "relatedApp": app_path,
+        "running": False,
+        "evidence": evidence,
+    }
+
+
+def _scan_session_login_items(found: list, entries: list, limit: int = MAX_ITEMS):
+    seen = set()
+    for entry in entries or []:
+        if len(found) >= limit:
+            return
+        name = str(entry.get("name") or "").strip()
+        if not name or name.lower().startswith("com.apple.") or name in seen:
+            continue
+        seen.add(name)
+        found.append(_make_login_item(entry))
+
+
 def _scan_plist_dir(directory: str, scope: str, kind_word: str, found: list,
                     disabled_map: dict, running_labels: set, limit: int = MAX_ITEMS):
     try:
@@ -321,7 +463,9 @@ def scan_startup_items(user_agents: str = USER_AGENTS,
                        global_daemons: str = GLOBAL_DAEMONS,
                        legacy: str = LEGACY_LOGIN_ITEMS,
                        disabled_map: dict | None = None,
-                       running_labels: set | None = None) -> list:
+                       running_labels: set | None = None,
+                       login_items: list | None = None,
+                       include_login_items: bool = True) -> list:
     if disabled_map is None or running_labels is None:
         live_disabled, live_running = _launchctl_state()
         if disabled_map is None:
@@ -334,6 +478,9 @@ def scan_startup_items(user_agents: str = USER_AGENTS,
     _scan_plist_dir(user_daemons, "user", "LaunchDaemon", found, disabled_map, running_labels)
     _scan_plist_dir(global_agents, "global", "LaunchAgent", found, disabled_map, running_labels)
     _scan_plist_dir(global_daemons, "global", "LaunchDaemon", found, disabled_map, running_labels)
+    if include_login_items:
+        live_login = login_items if login_items is not None else _session_login_items()
+        _scan_session_login_items(found, live_login)
     _scan_legacy_login_items(found, legacy_path=legacy)
 
     rank = {"safe": 0, "caution": 1, "protected": 2}

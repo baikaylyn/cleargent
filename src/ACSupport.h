@@ -55,3 +55,7 @@ NSArray<NSString *> *ACExistingTrashDirectories(void);
 /// 是否是某个废纸篓目录的直接子项（非目录自身、非隐藏元数据、非更深层嵌套）。
 /// FSEvents 会回调废纸篓目录本身，无 FDA 时如果把这个根路径当成「1 项」就会永远清不掉。
 BOOL ACIsDirectTrashChildPath(NSString *path);
+
+/// 从「系统设置 → 通用 → 登录项与扩展 → 登录时打开」移除一条登记项（只移除登记，不删除应用）。
+/// 找不到或系统拒绝时返回 NO。
+BOOL ACRemoveLoginItemNamed(NSString *name);

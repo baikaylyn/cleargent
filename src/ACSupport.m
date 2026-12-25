@@ -6,6 +6,7 @@
 //
 
 #import "ACSupport.h"
+#import <CoreServices/CoreServices.h>
 #import <dirent.h>
 #import <sys/stat.h>
 #import <string.h>
@@ -319,4 +320,26 @@ NSArray<NSString *> *ACExistingTrashDirectories(void) {
         if ([fm fileExistsAtPath:dir isDirectory:&isDir] && isDir) [out addObject:dir];
     }
     return out;
+}
+
+
+BOOL ACRemoveLoginItemNamed(NSString *name) {
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wdeprecated-declarations"
+    if (![name isKindOfClass:[NSString class]] || name.length == 0) return NO;
+    LSSharedFileListRef list = LSSharedFileListCreate(NULL, kLSSharedFileListSessionLoginItems, NULL);
+    if (!list) return NO;
+    NSArray *items = CFBridgingRelease(LSSharedFileListCopySnapshot(list, NULL));
+    BOOL removed = NO;
+    for (id item in items) {
+        LSSharedFileListItemRef it = (__bridge LSSharedFileListItemRef)item;
+        CFStringRef display = LSSharedFileListItemCopyDisplayName(it);
+        NSString *displayName = display ? CFBridgingRelease(display) : @"";
+        if ([displayName isEqualToString:name]) {
+            if (LSSharedFileListItemRemove(list, it) == noErr) removed = YES;
+        }
+    }
+    CFRelease(list);
+    return removed;
+#pragma clang diagnostic pop
 }
