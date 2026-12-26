@@ -8,6 +8,12 @@
 
 #import "AppController.h"
 
+/// 扫描引擎解释器（实现见 AppController+Scan.m）：优先应用包内嵌运行时
+/// （Contents/Resources/python-arm64|python-x64/bin/python3.11），
+/// 缺失时才回退系统 /usr/bin/python3；nil 表示两者都不可用。
+FOUNDATION_EXPORT NSString *ACPythonInterpreterPath(void);
+FOUNDATION_EXPORT BOOL ACPythonAvailable(void);
+
 /// WebKit 三套协议在分类里声明：实现都在 AppController+Web.m，
 /// 若声明在主接口会被判「分类实现了主类也实现的方法」而告警。
 @interface AppController (Web) <WKScriptMessageHandler, WKURLSchemeHandler, WKUIDelegate>

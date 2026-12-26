@@ -126,7 +126,8 @@
 
 - (void)silentlyRefreshJunkIfStale {
     if (!self.statusItem || [self isScanBusy]) return;
-    NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
+    id tsVal = self.junkState[@"finishedAt"];
+    NSTimeInterval ts = [tsVal isKindOfClass:[NSNumber class]] ? [tsVal doubleValue] : 0;
     if ([[NSDate date] timeIntervalSince1970] - ts < 60) return;
 
     [self setCleanHeaderText:@"正在刷新缓存…"];

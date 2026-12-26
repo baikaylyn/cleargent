@@ -75,6 +75,58 @@ else
     FAIL=1
 fi
 
+echo "⑥ 版本号与规则版本一致"
+VER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' Info.plist 2>/dev/null)"
+BLD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' Info.plist 2>/dev/null)"
+RULES_PY="$(sed -n 's/^RULES_VERSION = \([0-9][0-9]*\).*/\1/p' app/junk.py | head -1)"
+RULES_PLIST="$(/usr/libexec/PlistBuddy -c 'Print :ACJunkRulesVersion' Info.plist 2>/dev/null)"
+META_OK=1
+if [ -z "$VER" ] || [ -z "$BLD" ]; then
+    echo "   ✗ Info.plist 版本读取失败"; META_OK=0
+fi
+if [ -n "$VER" ]; then
+    [ "$RULES_PY" = "$RULES_PLIST" ] || {
+        echo "   ✗ 规则版本不一致：junk.py=$RULES_PY Info.plist ACJunkRulesVersion=$RULES_PLIST"; META_OK=0; }
+    grep -q "version-${VER}-blue" README.md || { echo "   ✗ README 版本徽章不是 $VER"; META_OK=0; }
+    grep -q "当前版本 ${VER}（build ${BLD}）" README.md || {
+        echo "   ✗ README「当前版本」与 Info.plist（$VER / $BLD）不一致"; META_OK=0; }
+    grep -q "^## ${VER} " CHANGELOG.md || { echo "   ✗ CHANGELOG 顶部不是 $VER"; META_OK=0; }
+    if [ -f "$APP/Contents/Info.plist" ]; then
+        BVER="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null)"
+        BRULES="$(/usr/libexec/PlistBuddy -c 'Print :ACJunkRulesVersion' "$APP/Contents/Info.plist" 2>/dev/null)"
+        [ "$BVER" = "$VER" ] || { echo "   ✗ 包内版本 $BVER 与源码 $VER 不一致"; META_OK=0; }
+        [ "$BRULES" = "$RULES_PY" ] || {
+            echo "   ✗ 包内 ACJunkRulesVersion=$BRULES 与 junk.py=$RULES_PY 不一致"; META_OK=0; }
+    fi
+fi
+[ "$META_OK" -eq 1 ] && echo "   一致" || FAIL=1
+
+echo "⑦ 内嵌 Python 运行时"
+for pyarch in arm64 x64; do
+    RT="$APP/Contents/Resources/python-$pyarch/bin/python3.11"
+    if [ -x "$RT" ]; then
+        echo "   python-$pyarch: 就位"
+    else
+        echo "   ✗ 缺少 python-$pyarch 运行时（$RT）"
+        FAIL=1
+    fi
+done
+HOST_ARCH="$(uname -m)"
+if [ "$HOST_ARCH" = "arm64" ]; then
+    RT_USE="$APP/Contents/Resources/python-arm64/bin/python3.11"
+else
+    RT_USE="$APP/Contents/Resources/python-x64/bin/python3.11"
+fi
+if [ -x "$RT_USE" ]; then
+    if "$RT_USE" -c 'import sys, json, plistlib, hashlib, ssl, ctypes, concurrent.futures; assert sys.version_info[:2] == (3, 11)' >/dev/null 2>&1 \
+       && "$RT_USE" -c "import sys; sys.path.insert(0, '$APP/Contents/Resources/app'); import core, junk, large, uninstall, usage, startup, backup, spacehistory" >/dev/null 2>&1; then
+        echo "   可用（$HOST_ARCH · $("$RT_USE" -c 'import sys; print(sys.version.split()[0])' 2>/dev/null)）"
+    else
+        echo "   ✗ $HOST_ARCH 运行时无法启动、缺少标准库或导入扫描模块失败"
+        FAIL=1
+    fi
+fi
+
 echo
 if [ "$FAIL" -eq 0 ]; then echo "== 全部通过 =="; else echo "== 存在失败项 =="; fi
 exit "$FAIL"

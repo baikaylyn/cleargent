@@ -26,7 +26,8 @@ sleep 0.3
 
 echo "==> 编译原生外壳"
 mkdir -p "$DIR/build"
-clang -fobjc-arc -O2 -mmacosx-version-min=11.0 \
+# 通用二进制：arm64（Apple Silicon）+ x86_64（Intel），避免 Intel Mac 上打不开
+clang -fobjc-arc -O2 -mmacosx-version-min=11.0 -arch arm64 -arch x86_64 \
       -framework Cocoa -framework WebKit -framework CoreServices -framework QuartzCore \
       $DIR/src/*.m -o "$DIR/build/ClearGent"
 
@@ -76,9 +77,40 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$DIR/build/ClearGent" "$APP/Contents/MacOS/ClearGent"
 cp "$DIR/build/AppIcon.icns" "$APP/Contents/Resources/AppIcon.icns"
 cp -R "$DIR/app" "$APP/Contents/Resources/app"
+# 内嵌 Python 运行时：扫描引擎不再依赖系统 /usr/bin/python3（未装 Xcode 命令行
+# 工具的 Mac 上它只是个会弹安装框的 xcrun 壳）。vendor/ 没有时从同机的
+# DeepCleanGent 内嵌运行时复制（只留解释器 + 标准库；头文件、libpython、测试不带）。
+PY_RUNTIME_SRC="/Applications/DeepCleanGent.app/Contents/Resources"
+for pyarch in arm64 x64; do
+    VENDOR="$DIR/vendor/python-$pyarch"
+    if [ ! -x "$VENDOR/bin/python3.11" ] && [ -x "$PY_RUNTIME_SRC/python-$pyarch/bin/python3.11" ]; then
+        echo "==> 复制内嵌 Python 运行时 python-$pyarch（来源 DeepCleanGent）"
+        rm -rf "$VENDOR"
+        mkdir -p "$VENDOR/bin" "$VENDOR/lib"
+        cp "$PY_RUNTIME_SRC/python-$pyarch/bin/python3.11" "$VENDOR/bin/"
+        cp -R "$PY_RUNTIME_SRC/python-$pyarch/lib/python3.11" "$VENDOR/lib/"
+    fi
+done
+for pyarch in arm64 x64; do
+    VENDOR="$DIR/vendor/python-$pyarch"
+    if [ -x "$VENDOR/bin/python3.11" ]; then
+        mkdir -p "$APP/Contents/Resources/python-$pyarch/bin" "$APP/Contents/Resources/python-$pyarch/lib"
+        cp "$VENDOR/bin/python3.11" "$APP/Contents/Resources/python-$pyarch/bin/"
+        cp -R "$VENDOR/lib/python3.11" "$APP/Contents/Resources/python-$pyarch/lib/"
+    else
+        echo "   ⚠️ 缺少 python-$pyarch 运行时：对应架构上扫描会回退系统 python3"
+    fi
+done
 cp "$DIR/src/update-install.sh" "$APP/Contents/Resources/update-install.sh"
 chmod 755 "$APP/Contents/Resources/update-install.sh"
 cp "$DIR/Info.plist" "$APP/Contents/Info.plist"
+# 期望的缓存规则版本以 app/junk.py 的 RULES_VERSION 为准，盖进包内 Info.plist
+# 的 ACJunkRulesVersion（原生侧读这个键判断要不要自动重扫，代码里不再写死数字）。
+# verify.sh 会校验源 Info.plist 与 junk.py 两处一致。
+JUNK_RULES="$(sed -n 's/^RULES_VERSION = \([0-9][0-9]*\).*/\1/p' "$DIR/app/junk.py" | head -1)"
+if [ -n "$JUNK_RULES" ]; then
+    /usr/bin/plutil -replace ACJunkRulesVersion -integer "$JUNK_RULES" "$APP/Contents/Info.plist" 2>/dev/null || true
+fi
 printf 'APPL????' > "$APP/Contents/PkgInfo"
 
 echo "==> 清理缓存文件"

@@ -6,6 +6,7 @@
 //
 
 #import "ACMenuViews.h"
+#import "ACSupport.h"
 
 /* ---------------- 自绘下拉面板（替代 NSMenu） ---------------- */
 
@@ -204,4 +205,152 @@ static NSColor *ACAccentOrange(void) {
     card.lineWidth = 1.0;
     [card stroke];
 }
+@end
+
+/* ---------------- 菜单栏颜色选择行（自绘，风格同菜单行） ---------------- */
+
+NSArray<NSArray<NSString *> *> *ACMenuBarColorSwatches(void) {
+    return @[
+        @[@"#FFFFFF", @"白色"],
+        @[@"#000000", @"黑色"],
+        @[@"#38CDBF", @"青绿"],
+        @[@"#5B8CFF", @"蓝色"],
+        @[@"#FF9F0A", @"橙色"],
+        @[@"#BF5AF2", @"紫色"],
+    ];
+}
+
+@implementation ACMenuColorRowView {
+    NSRect _followRect;
+    NSRect _customRect;
+    NSArray<NSValue *> *_swatchRects;
+    NSArray<NSString *> *_swatchHexes;
+}
+
+- (BOOL)isFlipped { return YES; }
+
+- (instancetype)initWithFrame:(NSRect)frameRect {
+    if ((self = [super initWithFrame:frameRect])) {
+        self.swatches = ACMenuBarColorSwatches();
+    }
+    return self;
+}
+
+- (NSDictionary *)chipAttrs {
+    return @{ NSFontAttributeName:
+        [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium] };
+}
+
+- (void)layoutItems {
+    NSDictionary *attrs = [self chipAttrs];
+    CGFloat midY = NSMidY(self.bounds);
+    CGFloat x = 52.0;
+
+    NSSize followSize = [@"跟随" sizeWithAttributes:attrs];
+    _followRect = NSMakeRect(x, midY - 10.0, followSize.width + 16.0, 20.0);
+    x = NSMaxX(_followRect) + 6.0;
+
+    NSMutableArray<NSValue *> *rects = [NSMutableArray array];
+    NSMutableArray<NSString *> *hexes = [NSMutableArray array];
+    for (NSArray<NSString *> *pair in self.swatches) {
+        NSRect r = NSMakeRect(x, midY - 7.0, 14.0, 14.0);
+        [rects addObject:[NSValue valueWithRect:r]];
+        [hexes addObject:pair[0]];
+        x = NSMaxX(r) + 5.0;
+    }
+    _swatchRects = rects;
+    _swatchHexes = hexes;
+
+    x += 2.0;
+    NSSize customSize = [@"自定义" sizeWithAttributes:attrs];
+    _customRect = NSMakeRect(x, midY - 10.0, customSize.width + 24.0, 20.0);
+}
+
+- (void)drawChip:(NSString *)text inRect:(NSRect)r selected:(BOOL)selected dot:(NSColor *)dot {
+    NSBezierPath *p = [NSBezierPath bezierPathWithRoundedRect:r xRadius:6 yRadius:6];
+    if (selected) {
+        [[ACAccentBlue() colorWithAlphaComponent:0.30] setFill];
+        [p fill];
+        [[ACAccentBlue() colorWithAlphaComponent:0.70] setStroke];
+        p.lineWidth = 1.0;
+        [p stroke];
+    } else {
+        [[[NSColor whiteColor] colorWithAlphaComponent:0.075] setFill];
+        [p fill];
+    }
+    if (dot) {
+        NSRect dr = NSMakeRect(NSMinX(r) + 6.0, NSMidY(r) - 3.0, 6.0, 6.0);
+        [dot setFill];
+        [[NSBezierPath bezierPathWithOvalInRect:dr] fill];
+    }
+    NSRect tr = dot ? NSMakeRect(NSMinX(r) + 10.0, NSMinY(r), NSWidth(r) - 10.0, NSHeight(r)) : r;
+    NSDictionary *attrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: selected
+            ? [NSColor colorWithWhite:0.97 alpha:1.0]
+            : [NSColor colorWithWhite:0.62 alpha:1.0],
+    };
+    NSSize ts = [text sizeWithAttributes:attrs];
+    [text drawAtPoint:NSMakePoint(NSMidX(tr) - ts.width / 2.0, NSMidY(tr) - ts.height / 2.0)
+       withAttributes:attrs];
+}
+
+- (void)drawRect:(NSRect)dirtyRect {
+    [self layoutItems];
+    NSRect b = self.bounds;
+
+    NSDictionary *tAttrs = @{
+        NSFontAttributeName: [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName: [NSColor colorWithWhite:0.93 alpha:1.0],
+    };
+    NSString *title = self.title ?: @"";
+    NSSize ts = [title sizeWithAttributes:tAttrs];
+    [title drawAtPoint:NSMakePoint(16.0, NSMidY(b) - ts.height / 2.0) withAttributes:tAttrs];
+
+    BOOL followOn = self.selectedHex.length == 0;
+    [self drawChip:@"跟随" inRect:_followRect selected:followOn dot:nil];
+
+    BOOL presetOn = NO;
+    for (NSUInteger i = 0; i < _swatchRects.count; i++) {
+        NSRect r = [_swatchRects[i] rectValue];
+        NSString *hex = _swatchHexes[i];
+        NSColor *c = ACColorFromHexString(hex) ?: [NSColor grayColor];
+        NSBezierPath *dot = [NSBezierPath bezierPathWithOvalInRect:r];
+        [c setFill];
+        [dot fill];
+        [[[NSColor blackColor] colorWithAlphaComponent:0.35] setStroke];
+        dot.lineWidth = 1.0;
+        [dot stroke];
+        if ([self.selectedHex caseInsensitiveCompare:hex] == NSOrderedSame) {
+            presetOn = YES;
+            NSBezierPath *ring = [NSBezierPath bezierPathWithOvalInRect:NSInsetRect(r, -2.5, -2.5)];
+            [ACAccentBlue() setStroke];
+            ring.lineWidth = 1.6;
+            [ring stroke];
+        }
+    }
+
+    BOOL customOn = self.selectedHex.length > 0 && !presetOn;
+    NSColor *customTint = customOn ? (ACColorFromHexString(self.selectedHex) ?: nil) : nil;
+    [self drawChip:@"自定义" inRect:_customRect selected:customOn dot:customTint];
+}
+
+- (void)mouseDown:(NSEvent *)event {
+    NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+    [self layoutItems];
+    if (NSPointInRect(p, _followRect)) {
+        if (self.onPick) self.onPick(@"");
+        return;
+    }
+    for (NSUInteger i = 0; i < _swatchRects.count; i++) {
+        if (NSPointInRect(p, [_swatchRects[i] rectValue])) {
+            if (self.onPick) self.onPick(_swatchHexes[i]);
+            return;
+        }
+    }
+    if (NSPointInRect(p, _customRect)) {
+        if (self.onPick) self.onPick(@"custom");
+    }
+}
+
 @end

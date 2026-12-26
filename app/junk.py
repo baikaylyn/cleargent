@@ -16,10 +16,12 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
 import subprocess
+import threading
 import time
 from typing import Optional
 
@@ -34,7 +36,7 @@ SIZE_CAP = 120_000                     # 单个目录最多统计这么多文件
 
 # 规则版本：改了扫描规则就 +1，原生侧发现缓存版本不一致会重扫，
 # 避免用户升级后还在看旧规则的列表。
-RULES_VERSION = 4
+RULES_VERSION = 6
 
 WHITELIST_PATH = os.path.join(
     HOME, "Library/Application Support/ClearGent/whitelist.json")
@@ -62,6 +64,65 @@ FORBIDDEN_NAMES = {
 
 # 系统缓存前缀，一律不碰
 CACHE_SKIP_NAMES = {"metadata", "cloudkit", "familycircled", "com.apple"}
+
+# 沙盒容器缓存：~/Library/Containers/<bundle-id>/Data/Library/Caches
+# 微信 / 钉钉 / QQ 这类沙盒应用的缓存不在 ~/Library/Caches 顶层，只在容器里。
+# 只收容器的 Caches 根（口径同 ~/Library/Caches/<app>），绝不进入容器的
+# Data/Library/Application Support 与 Data/Documents —— 聊天记录、账号数据、
+# 数据库都在那里，删了不可再生。
+CONTAINERS_ROOT = "Library/Containers"
+
+# 容器缓存的「这是什么 / 从哪来 / 删了会怎样」：按应用给出，让用户一眼看懂
+# 这一项是什么。匹配用小写 bundle id 子串（钉钉的容器名带 team 前缀，
+# 如 5ZSL2CJU2T.com.dingtalk.mac）。{rel} 会替换成容器的 Caches 路径。
+CONTAINER_CACHE_NOTES = [
+    ("xinwechat", "微信",
+     "这是「微信」的沙盒容器缓存。微信 4.x 把内置网页（公众号文章、小程序等）的 WebView 缓存、"
+     "WebKit 缓存与图片等临时资源写在这里；来源：{rel}。"
+     "聊天记录不在这个目录（在容器的 Documents/xwechat_files），本工具不扫描也不会删除。",
+     "删除后不影响登录状态与聊天记录；微信下次打开网页/图片时会重新生成缓存，首次可能慢 1–3 秒。"),
+    ("dingtalk", "钉钉",
+     "这是「钉钉」的沙盒容器缓存。钉钉在沙盒容器里写入的 WebKit 网页缓存、图片与临时资源"
+     "（含 KSCrash 崩溃日志）；来源：{rel}。"
+     "账号数据与聊天记录不在这个目录（在容器的 Application Support 等位置），本工具不扫描也不会删除。",
+     "删除后不影响账号与聊天记录；钉钉下次打开会重新生成缓存，首次可能慢 1–3 秒。"),
+    ("tencent.qq", "QQ",
+     "这是「QQ」的沙盒容器缓存。QQ 在沙盒容器里写入的网页与图片等临时资源缓存；来源：{rel}。"
+     "账号数据与聊天记录不在这个目录，本工具不扫描也不会删除。",
+     "删除后不影响账号与聊天记录；QQ 下次打开会重新生成缓存，首次可能慢 1–3 秒。"),
+]
+
+CONTAINER_CACHE_GENERIC_WHY = (
+    "删除后不会动账号、设置与文档；应用下次使用时重新生成缓存，首次打开可能慢 1–3 秒。")
+
+# 单个容器目录的读取超时（秒）。实测个别容器会卡在 open() 上（APFS / 网络卷的
+# 坏点），os.listdir / os.walk 会永远不返回；超时就直接跳过这一项。
+CONTAINER_READ_TIMEOUT = 2.0
+
+
+def _run_with_timeout(fn, timeout):
+    """在守护线程里跑 fn；超时返回 (False, None)。
+
+    Python 取消不了卡在 syscall 里的线程，只能让守护线程留在后台、扫描继续走。
+    fn 的异常原样抛出，方便调用方区分「超时」和「正常失败」。
+    """
+    box = {}
+
+    def run():
+        try:
+            box["value"] = fn()
+        except BaseException as exc:  # noqa: BLE001
+            box["error"] = exc
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    worker.join(timeout)
+    if worker.is_alive():
+        return False, None
+    if "error" in box:
+        raise box["error"]
+    return True, box.get("value")
+
 
 # 厂商目录 → (展示名, 应用在跑的判定用 bundle id)。
 # 这些目录名匹配不到 bundle id，需要显式映射，避免整块跳过。
@@ -240,6 +301,19 @@ def _is_running(ident: str, app: Optional[str], installed: core.InstalledApps,
     return False
 
 
+def _fda_blocked(path: str) -> bool:
+    """当前进程是否被 macOS 隐私保护挡住（需要完全磁盘访问权限）。
+
+    与 app/usage.py 的同名判定一致：沙盒容器受保护时 stat 可能仍然成功，
+    所以实际列一次目录，遇 EPERM/EACCES 才算被挡住。
+    """
+    try:
+        os.listdir(path)
+        return False
+    except OSError as exc:
+        return exc.errno in (errno.EACCES, errno.EPERM)
+
+
 def _has_lock(path: str) -> bool:
     """Chromium/Electron 用 SingletonLock 标记实例，存在即说明可能仍在跑。"""
     try:
@@ -356,7 +430,8 @@ class JunkState:
 
 
 def _add(state, item, found, min_size):
-    if item["sizeBytes"] < min_size:
+    # needsFda 项读不到大小（被 TCC 挡住时是 0），仍要列出来让用户看到并去授权
+    if item["sizeBytes"] < min_size and not item.get("needsFda"):
         return
     # 同一路径可能被多条规则命中（如 PROFILE_RULES 与通用叶子扫描），只保留先到的一条
     if any(f.get("path") == item.get("path") for f in found):
@@ -415,6 +490,79 @@ def _known_bundle_dir(entry: str, installed: core.InstalledApps) -> bool:
     if installed.display_for(entry):
         return True
     return False
+
+
+def _container_cache_note(entry: str, app: str):
+    """返回 (展示名, 这是什么, 删了会怎样)。
+
+    已知应用（微信 / 钉钉 / QQ）给出手写说明，含来源路径与「聊天记录不在这里」
+    的提醒；其余应用用通用说明，避免列表里只看到一个看不懂的 bundle id。
+    """
+    low = (entry or "").lower()
+    rel = "~/Library/Containers/%s/Data/Library/Caches" % entry
+    for key, label, what, why in CONTAINER_CACHE_NOTES:
+        if key in low:
+            return label, what.format(rel=rel), why
+    shown = app or entry
+    what = ("这是「%s」的沙盒容器缓存。来源：%s —— 应用在沙盒容器里自己写入的"
+            "可再生成缓存（网页缓存、图片、临时资源等）。" % (shown, rel))
+    return shown, what, CONTAINER_CACHE_GENERIC_WHY
+
+
+def _scan_containers(state, installed, bids, names, whitelist, found):
+    """~/Library/Containers/<bundle-id>/Data/Library/Caches：沙盒应用的缓存根。
+
+    微信 / 钉钉 / QQ 这类沙盒应用的缓存不在 ~/Library/Caches 顶层，只在容器里
+    （如微信 4.x 的 webview 缓存 profiles/）。只收每个已安装应用容器的
+    Caches 目录本身；绝不进入容器的 Data/Library/Application Support 或
+    Data/Documents —— 聊天记录、账号数据与数据库都在那里，删了不可再生。
+    """
+    base = os.path.join(HOME, CONTAINERS_ROOT)
+    try:
+        entries = sorted(os.listdir(base))
+    except OSError:
+        return
+    total = max(1, len(entries))
+    for index, entry in enumerate(entries):
+        state.progress = 0.40 + 0.05 * (index + 1) / total
+        if entry.startswith(".") or entry.lower() in CACHE_SKIP_NAMES \
+                or core._is_system(entry):
+            continue
+        # 只认已安装应用的容器：UUID 命名的容器（如 1.6G 的某视频 App 缓存）
+        # 不属于任何已知 bundle id，宁可留白也不猜。
+        if not _known_bundle_dir(entry, installed):
+            continue
+        container = os.path.join(base, entry)
+        if os.path.islink(container) or not os.path.isdir(container):
+            continue
+        path = os.path.join(container, "Data", "Library", "Caches")
+        if os.path.islink(path) or not os.path.isdir(path):
+            continue
+        if _whitelisted(path, whitelist):
+            continue
+
+        app = installed.display_for(entry) or entry
+        label, what, why = _container_cache_note(entry, app)
+        state.status = "正在检查容器缓存：%s…" % label
+
+        # 目录枚举/体积统计放到守护线程里跑：个别容器会卡在 open() 上永不返回
+        # （实测 LunarBar 的容器），超时就跳过该项，不让整轮扫描挂死。
+        def build(entry=entry, path=path, app=app, label=label, what=what, why=why):
+            blocked = _fda_blocked(path)
+            item = _make_item("%s · 容器缓存" % label, path, "cache", "应用缓存",
+                              "junkContainers", "容器缓存", app, entry, installed,
+                              bids, names, risk_hint="caution" if blocked else "safe",
+                              what_hint=what, why_hint=why)
+            if blocked:
+                item["needsFda"] = True
+                item["whyLeft"] += (" 受 macOS 隐私保护：需要先在系统设置里给 ClearGent "
+                                    "授予「完全磁盘访问权限」才能清理。")
+            return item
+
+        ok, item = _run_with_timeout(build, CONTAINER_READ_TIMEOUT)
+        if not ok:
+            continue
+        _add(state, item, found, MIN_LIST_CACHE)
 
 
 def _scan_profiles(state, installed, bids, names, whitelist, found):
@@ -932,6 +1080,7 @@ def run_junk_scan(state: JunkState):
 
         state.status = "已找到 %d 个应用，开始扫描缓存…" % state.installed_count
         _scan_cache_roots(state, installed, bids, names, whitelist, found)
+        _scan_containers(state, installed, bids, names, whitelist, found)
         _scan_profiles(state, installed, bids, names, whitelist, found)
         _scan_dev(state, installed, bids, names, whitelist, found)
         _scan_logs(state, installed, bids, names, whitelist, found)

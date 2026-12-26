@@ -23,6 +23,19 @@
 @interface ACMenuSeparatorView : NSView
 @end
 
+/// 菜单栏颜色选择行：标题 +「跟随」+ 预设色点 +「自定义」。
+/// onPick 的入参：@"" = 跟随菜单栏，@"#RRGGBB" = 预设色，@"custom" = 打开系统取色面板。
+/// 与菜单行同一套卡片风格（自绘、深色、强调色选中态）。
+@interface ACMenuColorRowView : NSView
+@property (nonatomic, copy) NSString *title;          // 文字 / 图标
+@property (nonatomic, copy) NSString *selectedHex;    // "" = 跟随菜单栏
+@property (nonatomic, strong) NSArray<NSArray<NSString *> *> *swatches;
+@property (nonatomic, copy) void (^onPick)(NSString *choice);
+@end
+
+/// 菜单栏预设色板：@[@[@"#RRGGBB", @"名字"], …]
+NSArray<NSArray<NSString *> *> *ACMenuBarColorSwatches(void);
+
 @interface ACMenuPanel : NSPanel
 @end
 

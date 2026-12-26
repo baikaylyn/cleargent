@@ -133,11 +133,17 @@
     // 后台常驻模式不扫描；正常启动时（用户主动打开）才补首次扫描
     if (!gBackgroundMode) [self maybeInitialScan];
 
-    // 菜单栏需要缓存总量：后台实例启动时若缓存过期或规则版本变旧就静默重扫一次
+    // 菜单栏需要缓存总量：后台实例启动时若缓存过期或规则版本变旧就静默重扫一次。
+    // 期望的规则版本由 Info.plist 的 ACJunkRulesVersion 提供（build.sh 从
+    // app/junk.py 的 RULES_VERSION 盖章；verify.sh 校验两处一致），不再在代码里写死。
     if (gBackgroundMode) {
-        NSTimeInterval ts = [self.junkState[@"finishedAt"] doubleValue];
-        NSInteger rules = [self.junkState[@"rulesVersion"] integerValue];
-        if ([[NSDate date] timeIntervalSince1970] - ts > 6 * 3600 || rules != 4) {
+        // JSON 里的 null 是 NSNull，直接 doubleValue/integerValue 会抛异常
+        id tsVal = self.junkState[@"finishedAt"];
+        id rulesVal = self.junkState[@"rulesVersion"];
+        NSTimeInterval ts = [tsVal isKindOfClass:[NSNumber class]] ? [tsVal doubleValue] : 0;
+        NSInteger rules = [rulesVal isKindOfClass:[NSNumber class]] ? [rulesVal integerValue] : 0;
+        NSInteger expectedRules = [[NSBundle mainBundle].infoDictionary[@"ACJunkRulesVersion"] integerValue];
+        if ([[NSDate date] timeIntervalSince1970] - ts > 6 * 3600 || rules != expectedRules) {
             [self startScan:nil mode:@"junk"];
             // startScan 会切界面模式，后台实例没有窗口，切回去避免下次开窗默认停在缓存页
             self.mode = @"orphan";

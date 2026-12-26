@@ -343,3 +343,33 @@ BOOL ACRemoveLoginItemNamed(NSString *name) {
     return removed;
 #pragma clang diagnostic pop
 }
+
+NSColor *ACColorFromHexString(NSString *raw) {
+    if (![raw isKindOfClass:[NSString class]]) return nil;
+    NSString *s = [[raw stringByTrimmingCharactersInSet:
+                        [NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if ([s hasPrefix:@"#"]) s = [s substringFromIndex:1];
+    if (s.length == 3) {
+        unichar a = [s characterAtIndex:0], b = [s characterAtIndex:1], c = [s characterAtIndex:2];
+        s = [NSString stringWithFormat:@"%C%C%C%C%C%C", a, a, b, b, c, c];
+    }
+    if (s.length != 6) return nil;
+    NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet];
+    if ([s rangeOfCharacterFromSet:bad].location != NSNotFound) return nil;
+    unsigned v = 0;
+    if (![[NSScanner scannerWithString:s] scanHexInt:&v]) return nil;
+    return [NSColor colorWithSRGBRed:((v >> 16) & 0xFF) / 255.0
+                               green:((v >> 8) & 0xFF) / 255.0
+                                blue:(v & 0xFF) / 255.0
+                               alpha:1.0];
+}
+
+NSString *ACColorHexString(NSColor *color) {
+    if (![color isKindOfClass:[NSColor class]]) return @"";
+    NSColor *c = [color colorUsingColorSpace:[NSColorSpace sRGBColorSpace]];
+    if (!c) return @"";
+    return [NSString stringWithFormat:@"#%02X%02X%02X",
+            (int)lround(c.redComponent * 255.0),
+            (int)lround(c.greenComponent * 255.0),
+            (int)lround(c.blueComponent * 255.0)];
+}

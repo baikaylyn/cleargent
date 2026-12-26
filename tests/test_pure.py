@@ -8,7 +8,9 @@ ClearGent 纯函数回归测试（期 0 安全网）。
 """
 
 import errno
+import os
 import tempfile
+import time
 import unittest
 from unittest import mock
 
@@ -279,6 +281,168 @@ class TestTmpIntermediateRules(unittest.TestCase):
         self.assertFalse(junk._whitelisted(
             "/private/tmp/cleargent-qa-profile-2",
             ["/tmp/cleargent-qa-profile-1"]))
+
+
+class TestContainerCacheScan(unittest.TestCase):
+    """~/Library/Containers 沙盒容器缓存扫描（app/junk.py _scan_containers）。"""
+
+    def _make_cache(self, home, bid, size=4096, leaf="profiles/multitab_abc/data.bin"):
+        path = os.path.join(home, "Library", "Containers", bid,
+                            "Data", "Library", "Caches", leaf)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, "wb") as fh:
+            fh.write(b"x" * size)
+        return os.path.join(home, "Library", "Containers", bid,
+                            "Data", "Library", "Caches")
+
+    def _scan(self, home, installed, bids=(), names=()):
+        state = junk.JunkState()
+        found = []
+        with mock.patch.object(junk, "HOME", home), \
+             mock.patch.object(junk, "MIN_LIST_CACHE", 1), \
+             mock.patch.object(junk, "MIN_CACHE_BYTES", 1):
+            junk._scan_containers(state, installed, set(bids), set(names),
+                                  [], found)
+        return found
+
+    def test_wechat_container_cache_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cache = self._make_cache(tmp, "com.tencent.xinWeChat")
+            inst = _StubInstalled(["com.tencent.xinWeChat"],
+                                  {"com.tencent.xinwechat": "微信"})
+            found = self._scan(tmp, inst)
+            self.assertEqual(len(found), 1)
+            it = found[0]
+            self.assertEqual(it["path"], cache)
+            self.assertEqual(it["name"], "微信 · 容器缓存")
+            self.assertEqual(it["appName"], "微信")
+            self.assertEqual(it["location"], "junkContainers")
+            self.assertEqual(it["locationShort"], "容器缓存")
+            self.assertEqual(it["sizeBytes"], 4096)
+            self.assertEqual(it["risk"], "safe")
+            self.assertTrue(it["defaultSelect"])
+            # 一眼看懂「是什么、从哪来」：说明里要带来源路径和聊天记录不进清理范围的提示
+            self.assertIn("沙盒容器缓存", it["whatItIs"])
+            self.assertIn("~/Library/Containers/com.tencent.xinWeChat/Data/Library/Caches",
+                          it["whatItIs"])
+            self.assertIn("xwechat_files", it["whatItIs"])
+            self.assertIn("聊天记录", it["whyLeft"])
+
+    def test_known_app_notes_dingtalk_and_qq(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "5ZSL2CJU2T.com.dingtalk.mac")
+            self._make_cache(tmp, "com.tencent.qq")
+            inst = _StubInstalled(["5ZSL2CJU2T.com.dingtalk.mac", "com.tencent.qq"])
+            found = self._scan(tmp, inst)
+            names = sorted(it["name"] for it in found)
+            self.assertEqual(names, ["QQ · 容器缓存", "钉钉 · 容器缓存"])
+            by_path = {it["path"].split("/Containers/")[1].split("/")[0]: it for it in found}
+            ding = by_path["5ZSL2CJU2T.com.dingtalk.mac"]
+            self.assertIn("钉钉", ding["whatItIs"])
+            self.assertIn("WebKit", ding["whatItIs"])
+            self.assertIn("Application Support", ding["whatItIs"])
+            qq = by_path["com.tencent.qq"]
+            self.assertIn("QQ", qq["whatItIs"])
+
+    def test_generic_container_annotation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "com.example.chat")
+            inst = _StubInstalled(["com.example.chat"],
+                                  {"com.example.chat": "示例聊天"})
+            found = self._scan(tmp, inst)
+            self.assertEqual(len(found), 1)
+            it = found[0]
+            self.assertEqual(it["name"], "示例聊天 · 容器缓存")
+            self.assertIn("沙盒容器缓存", it["whatItIs"])
+            self.assertIn("~/Library/Containers/com.example.chat/Data/Library/Caches",
+                          it["whatItIs"])
+            self.assertNotIn("xwechat_files", it["whatItIs"])
+
+    def test_slow_container_skipped_instead_of_hanging(self):
+        # 个别容器目录会卡在 open() 上：超时要跳过这一项，而不是让整轮扫描挂死
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "com.tencent.xinWeChat")
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            with mock.patch.object(junk, "_fda_blocked",
+                                   side_effect=lambda p: time.sleep(1) or False), \
+                 mock.patch.object(junk, "CONTAINER_READ_TIMEOUT", 0.05):
+                t0 = time.time()
+                found = self._scan(tmp, inst)
+                elapsed = time.time() - t0
+            self.assertEqual(found, [])
+            self.assertLess(elapsed, 0.6)
+
+    def test_run_with_timeout_returns_value_and_error(self):
+        ok, value = junk._run_with_timeout(lambda: 41 + 1, 1.0)
+        self.assertTrue(ok)
+        self.assertEqual(value, 42)
+        with self.assertRaises(ValueError):
+            junk._run_with_timeout(lambda: (_ for _ in ()).throw(ValueError("boom")), 1.0)
+
+    def test_documents_and_app_support_never_scanned(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "com.tencent.xinWeChat", size=100)
+            base = os.path.join(tmp, "Library", "Containers",
+                                "com.tencent.xinWeChat", "Data")
+            for rel in (("Documents", "xwechat_files", "msg.db"),
+                        ("Library", "Application Support", "acc", "db.bin")):
+                p = os.path.join(base, *rel)
+                os.makedirs(os.path.dirname(p), exist_ok=True)
+                with open(p, "wb") as fh:
+                    fh.write(b"y" * 50000)
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            found = self._scan(tmp, inst)
+            self.assertEqual(len(found), 1)
+            self.assertEqual(found[0]["sizeBytes"], 100)
+            self.assertTrue(found[0]["path"].endswith("/Data/Library/Caches"))
+
+    def test_unknown_and_uuid_containers_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "62925B93-D4C8-4E97-9294-37F873FE3BF8")
+            self._make_cache(tmp, "com.example.notinstalled")
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            self.assertEqual(self._scan(tmp, inst), [])
+
+    def test_running_app_is_caution_and_not_default(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "com.tencent.xinWeChat")
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            found = self._scan(tmp, inst, bids={"com.tencent.xinwechat"})
+            self.assertEqual(len(found), 1)
+            self.assertTrue(found[0]["running"])
+            self.assertEqual(found[0]["risk"], "caution")
+            self.assertFalse(found[0]["defaultSelect"])
+
+    def test_symlinked_cache_skipped(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = os.path.join(tmp, "outside")
+            os.makedirs(outside)
+            caches = os.path.join(tmp, "Library", "Containers",
+                                  "com.tencent.xinWeChat", "Data", "Library")
+            os.makedirs(caches)
+            os.symlink(outside, os.path.join(caches, "Caches"))
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            self.assertEqual(self._scan(tmp, inst), [])
+
+    def test_blocked_marks_needs_fda_even_without_size(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            self._make_cache(tmp, "com.tencent.xinWeChat")
+            inst = _StubInstalled(["com.tencent.xinWeChat"])
+            with mock.patch.object(junk, "_fda_blocked", return_value=True), \
+                 mock.patch.object(junk, "_size_capped", return_value=(0, False)):
+                found = self._scan(tmp, inst)
+            self.assertEqual(len(found), 1)
+            it = found[0]
+            self.assertTrue(it["needsFda"])
+            self.assertEqual(it["risk"], "caution")
+            self.assertFalse(it["defaultSelect"])
+            self.assertIn("完全磁盘访问权限", it["whyLeft"])
+
+    def test_fda_blocked_detects_eperm(self):
+        self.assertFalse(junk._fda_blocked(tempfile.gettempdir()))
+        with mock.patch("junk.os.listdir",
+                        side_effect=PermissionError(errno.EPERM, "denied")):
+            self.assertTrue(junk._fda_blocked("/tmp/protected-container-caches"))
 
 
 if __name__ == "__main__":

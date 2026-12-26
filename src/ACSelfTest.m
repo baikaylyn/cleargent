@@ -125,6 +125,35 @@ int ACRunSelfTest(NSString *sheetPath) {
         NSBitmapImageRep *r3 = ACRepFromImage([g3 renderedImage], NSMakeSize(kGlyphSize, kGlyphSize));
         AC_CHECK(![ACRepSignature(r2) isEqualToString:ACRepSignature(r3)], "菜单展开态与清洁able 态不同");
 
+        // 1b) 外观取色：按传入的状态项外观（而非 App 外观）解析单色轮廓；
+        //     纯单色态交给系统 template 着色，有液位/扫描的彩色态保持自绘
+        ACStatusGlyph *g4 = [[ACStatusGlyph alloc] init];
+        g4.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
+        NSBitmapImageRep *r4 = ACRepFromImage([g4 renderedImage], NSMakeSize(kGlyphSize, kGlyphSize));
+        g4.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+        NSBitmapImageRep *r5 = ACRepFromImage([g4 renderedImage], NSMakeSize(kGlyphSize, kGlyphSize));
+        AC_CHECK(![ACRepSignature(r4) isEqualToString:ACRepSignature(r5)], "深/浅外观下图标取色不同");
+        AC_CHECK([g4 renderedImage].template == YES, "无液位单色态设为 template 交给系统着色");
+        g4.fillRatio = 0.18;
+        AC_CHECK([g4 renderedImage].template == NO, "有液位的彩色态不设为 template");
+
+        // 1c) 菜单栏颜色自定义：十六进制解析 / 图标主色覆盖（不再走 template）
+        NSColor *hexCol = ACColorFromHexString(@"#FF8800");
+        AC_CHECK(hexCol != nil && fabs(hexCol.redComponent - 1.0) < 0.01
+                 && fabs(hexCol.greenComponent - 136.0 / 255.0) < 0.01
+                 && fabs(hexCol.blueComponent) < 0.01, "十六进制颜色解析 #RRGGBB");
+        AC_CHECK(ACColorFromHexString(@"#abc") != nil, "三位十六进制颜色解析 #RGB");
+        AC_CHECK(ACColorFromHexString(@"not-a-color") == nil, "非法颜色串被拒绝");
+        AC_CHECK([ACColorHexString([NSColor colorWithSRGBRed:1.0 green:136.0 / 255.0
+                                                      blue:0 alpha:1]) isEqualToString:@"#FF8800"],
+                 "NSColor 转十六进制");
+        ACStatusGlyph *g6 = [[ACStatusGlyph alloc] init];
+        g6.monoColorOverride = [NSColor colorWithSRGBRed:0.9 green:0.2 blue:0.1 alpha:1.0];
+        NSImage *g6img = [g6 renderedImage];
+        AC_CHECK(g6img.template == NO, "自定义图标颜色时不走 template");
+        NSBitmapImageRep *r6 = ACRepFromImage(g6img, NSMakeSize(kGlyphSize, kGlyphSize));
+        AC_CHECK(![ACRepSignature(r4) isEqualToString:ACRepSignature(r6)], "自定义图标颜色改变渲染结果");
+
         // 2) 行视图：四种状态必须彼此可辨
         CGFloat rowW = 292;
         ACMenuRowView *normal = ACMakeRow(rowW, @"清理 12.3 MB", @"trash", @"12.3 MB", YES, NO);
@@ -142,6 +171,16 @@ int ACRunSelfTest(NSString *sheetPath) {
         AC_CHECK(![ACRepSignature(rn) isEqualToString:ACRepSignature(rh)], "悬停态与普通态不同");
         AC_CHECK(![ACRepSignature(rn) isEqualToString:ACRepSignature(rq)], "危险行与普通行不同");
         AC_CHECK(![ACRepSignature(rn) isEqualToString:ACRepSignature(rd)], "禁用行与普通行不同");
+
+        // 2b) 菜单栏颜色行：有内容，选中态与跟随态可辨
+        ACMenuColorRowView *crow = [[ACMenuColorRowView alloc] initWithFrame:NSMakeRect(0, 0, 264, 28)];
+        crow.title = @"文字";
+        NSBitmapImageRep *rc1 = ACRepFromView(crow, NSMakeSize(264, 28));
+        AC_CHECK(ACInkRatioAbove(rc1, 12) > 0.02, "菜单栏颜色行有内容");
+        crow.selectedHex = @"#FF9F0A";
+        [crow setNeedsDisplay:YES];
+        NSBitmapImageRep *rc2 = ACRepFromView(crow, NSMakeSize(264, 28));
+        AC_CHECK(![ACRepSignature(rc1) isEqualToString:ACRepSignature(rc2)], "颜色行选中态与跟随态不同");
 
         // 3) 分隔线
         ACMenuSeparatorView *sep = [[ACMenuSeparatorView alloc] initWithFrame:NSMakeRect(0, 0, rowW, 17)];

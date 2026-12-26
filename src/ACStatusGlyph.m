@@ -59,6 +59,7 @@ static NSColor *GlyphAccentDeep(double ratio) {
 // 原先 menuOpen 时强行翻成 0.13 近黑，是假设系统一定会给状态项垫高亮底；
 // macOS 15 上多数情况并不垫，结果就是「点一下图标多出一圈黑描边」。
 - (NSColor *)monoColor {
+    if (self.monoColorOverride) return self.monoColorOverride;
     return [NSColor labelColor];
 }
 
@@ -178,31 +179,49 @@ static NSColor *GlyphAccentDeep(double ratio) {
 /// 每帧真正生成一张带 rep 的 NSImage；只覆盖 NSImage 的 -drawInRect: 不会被状态栏调用
 - (NSImage *)renderedImage {
     NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(kGlyphSize, kGlyphSize)];
-    [img lockFocus];
-    [NSGraphicsContext saveGraphicsState];
 
-    // 辉光是径向渐变，必须切在 18pt 以内，否则会糊到图标旁边的文字上
-    NSRectClip(NSMakeRect(0, 0, kGlyphSize, kGlyphSize));
+    // 颜色按「状态项按钮所在的外观」解析，而不是 App 的 effectiveAppearance：
+    // 在 lockFocus 的离屏上下文里直接取 labelColor 跟的是 App 外观，菜单栏样式
+    // 一旦和系统深浅色脱钩（macOS 26 透明菜单栏 / 图标样式），就会出现「系统图标
+    // 是黑的、这枚是白的」。传入的 appearance 为 nil 时沿用当前绘制外观。
+    NSAppearance *appearance = self.appearance ?: [NSAppearance currentDrawingAppearance];
+    if (!appearance) appearance = [NSApp effectiveAppearance];
 
-    [self drawHalo];
-    [self drawLiquid];
-    [self drawSweep];
+    void (^draw)(void) = ^{
+        [img lockFocus];
+        [NSGraphicsContext saveGraphicsState];
 
-    NSColor *mono = [self monoColor];
-    [mono setStroke];
-    NSBezierPath *b = [self bodyPath];
-    b.lineWidth = 1.15;
-    [b stroke];
-    NSBezierPath *l = [self lidPath];
-    l.lineWidth = 1.05;
-    [l stroke];
-    NSBezierPath *h = [self handlePath];
-    h.lineWidth = 1.05;
-    h.lineCapStyle = NSLineCapStyleRound;
-    [h stroke];
+        // 辉光是径向渐变，必须切在 18pt 以内，否则会糊到图标旁边的文字上
+        NSRectClip(NSMakeRect(0, 0, kGlyphSize, kGlyphSize));
 
-    [NSGraphicsContext restoreGraphicsState];
-    [img unlockFocus];
+        [self drawHalo];
+        [self drawLiquid];
+        [self drawSweep];
+
+        NSColor *mono = [self monoColor];
+        [mono setStroke];
+        NSBezierPath *b = [self bodyPath];
+        b.lineWidth = 1.15;
+        [b stroke];
+        NSBezierPath *l = [self lidPath];
+        l.lineWidth = 1.05;
+        [l stroke];
+        NSBezierPath *h = [self handlePath];
+        h.lineWidth = 1.05;
+        h.lineCapStyle = NSLineCapStyleRound;
+        [h stroke];
+
+        [NSGraphicsContext restoreGraphicsState];
+        [img unlockFocus];
+    };
+    if (appearance) [appearance performAsCurrentDrawingAppearance:draw];
+    else draw();
+
+    // 纯单色态（无液位、无辉光、无扫描线）交给系统 template 着色：
+    // NSStatusBarButton 文档明确保证 template image 会以「正确的菜单栏样式」渲染，
+    // 这是对菜单栏前景色最稳的一条路。有液位/扫描线时保留自绘彩色。
+    img.template = (self.monoColorOverride == nil &&
+                    self.fillRatio <= 0.002 && !self.cleanable && !self.scanning);
     return img;
 }
 

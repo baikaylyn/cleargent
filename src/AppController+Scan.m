@@ -10,6 +10,65 @@
 #import "ACSupport.h"
 #import "ACFormat.h"
 
+// 扫描引擎解释器：优先用应用包内嵌的 Python 3.11 运行时（按当前 CPU 架构选
+// python-arm64 / python-x64），新机不用装 Xcode 命令行工具也能扫描。
+// 运行时缺失时才回退系统的 /usr/bin/python3 —— 没装 CLT 的 Mac 上它只是个
+// xcrun 壳，跑起来会弹「安装命令行工具」对话框，所以先用 `xcrun --find python3`
+// （不弹 GUI）探一次。解析结果在进程内缓存。
+NSString *ACPythonInterpreterPath(void) {
+    static NSString *resolved = nil;
+    static BOOL didResolve = NO;
+    if (didResolve) return resolved;
+    didResolve = YES;
+
+    NSString *res = [[NSBundle mainBundle] resourcePath];
+#if defined(__arm64__)
+    NSString *archName = @"python-arm64";
+#else
+    NSString *archName = @"python-x64";
+#endif
+    NSArray<NSString *> *candidates = @[
+        [[res stringByAppendingPathComponent:archName]
+            stringByAppendingPathComponent:@"bin/python3.11"],
+        [[res stringByAppendingPathComponent:@"python"]
+            stringByAppendingPathComponent:@"bin/python3.11"],
+    ];
+    for (NSString *p in candidates) {
+        if ([[NSFileManager defaultManager] isExecutableFileAtPath:p]) {
+            resolved = p;
+            return resolved;
+        }
+    }
+
+    NSTask *probe = [[NSTask alloc] init];
+    probe.launchPath = @"/usr/bin/xcrun";
+    probe.arguments = @[@"--find", @"python3"];
+    probe.standardOutput = [NSFileHandle fileHandleWithNullDevice];
+    probe.standardError = [NSFileHandle fileHandleWithNullDevice];
+    @try {
+        [probe launch];
+        [probe waitUntilExit];
+        if (probe.terminationStatus == 0) resolved = @"/usr/bin/python3";
+    } @catch (NSException *exc) {
+        resolved = nil;
+    }
+    return resolved;
+}
+
+BOOL ACPythonAvailable(void) {
+    return ACPythonInterpreterPath() != nil;
+}
+
+// 缓存 JSON 的结构版本（Info.plist 的 ACStateSchemaVersion）。结构变了就 +1，
+// 旧缓存加载时版本不符整份作废并重扫，免得新代码误读旧字段。
+static NSInteger ACStateSchemaVersion(void) {
+    return [[NSBundle mainBundle].infoDictionary[@"ACStateSchemaVersion"] integerValue];
+}
+
+// 扫描看门狗：状态签名（status / progress / count / finishedAt）连续这么多秒没变化
+// 就判定子进程卡死（文件系统挂起、死循环等）并终止。正常扫描每 0.3 秒都会更新状态。
+static const NSTimeInterval kACScanStallTimeout = 120.0;
+
 @implementation AppController (Scan)
 
 - (BOOL)isScanBusy {
@@ -42,6 +101,18 @@
         self.state = target;
     }
 
+    // 包内运行时缺失、系统也没有可用 Python 时，别去拉起那个只会弹安装框的壳：
+    // 直接告诉用户原因和恢复办法
+    NSString *pythonPath = ACPythonInterpreterPath();
+    if (!pythonPath) {
+        NSString *msg = @"找不到可用的 Python 解释器：应用自带的运行时缺失，系统也没有可用的 /usr/bin/python3。"
+                         "请重新安装 ClearGent，或在「终端」执行 xcode-select --install 后再点「重新扫描」。";
+        target[@"status"] = msg;
+        target[@"error"] = msg;
+        [self reply:ident payload:@{@"ok": @NO, @"error": msg}];
+        return;
+    }
+
     self.statePath = [NSTemporaryDirectory()
         stringByAppendingPathComponent:[NSString stringWithFormat:@"cleargent-%d-%@.state",
                                         getpid(), mode]];
@@ -56,7 +127,7 @@
     }
 
     NSTask *task = [[NSTask alloc] init];
-    task.launchPath = @"/usr/bin/python3";
+    task.launchPath = pythonPath;
     task.arguments = @[self.scanScript, self.statePath, @"--mode", mode];
     NSMutableDictionary *env = [@{
         @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin",
@@ -80,6 +151,10 @@
     }
 
     self.scanTask = task;
+    // 看门狗：新的一轮扫描从「现在」起算，进度签名清空
+    self.scanProgressSig = nil;
+    self.scanProgressAt = [NSDate date].timeIntervalSince1970;
+    self.scanTimedOut = NO;
     target[@"running"] = @YES;
     target[@"status"] = [mode isEqualToString:@"usage"] ? @"正在读取本机使用记录…"
         : ([mode isEqualToString:@"startup"] ? @"正在读取启动项与登录项…"
@@ -143,13 +218,61 @@
             if ([self.mode isEqualToString:self.scanMode]) self.state = target;
         }
     }
+    // 全局扫描看门狗：状态签名长时间不变 → 判定子进程卡死（文件系统挂起/死循环），
+    // 主动终止并按「异常中断」收尾（不写缓存）。正常扫描每 0.3 秒都会更新状态。
+    if (self.scanTask.isRunning && !self.scanCanceled && !self.scanTimedOut) {
+        NSString *sig = [NSString stringWithFormat:@"%@|%@|%@|%@",
+                         target[@"status"] ?: @"", target[@"progress"] ?: @0,
+                         target[@"count"] ?: @0, target[@"finishedAt"] ?: @0];
+        NSTimeInterval now = [NSDate date].timeIntervalSince1970;
+        if (!self.scanProgressSig || ![self.scanProgressSig isEqualToString:sig]) {
+            self.scanProgressSig = sig;
+            self.scanProgressAt = now;
+        } else if (now - self.scanProgressAt > kACScanStallTimeout) {
+            self.scanTimedOut = YES;
+            NSTask *task = self.scanTask;
+            [task terminate];
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.5 * NSEC_PER_SEC)),
+                           dispatch_get_main_queue(), ^{
+                if (task.isRunning && task.processIdentifier > 0) {
+                    kill(task.processIdentifier, SIGKILL);
+                }
+            });
+        }
+    }
     if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
     if (!self.scanTask.isRunning) {
         [self.pollTimer invalidate];
         self.pollTimer = nil;
         target[@"running"] = @NO;
         self.scanTask = nil;
-        [self saveScanCache];
+        self.scanProgressSig = nil;
+        if (self.scanTimedOut) {
+            // 看门狗终止：丢弃半成品，尽量恢复上次缓存并写明原因
+            self.scanTimedOut = NO;
+            NSMutableDictionary *prev = [self loadStateAtPath:[self cachePathForMode:self.scanMode]
+                                                          mode:self.scanMode];
+            BOOL hasPrev = [prev[@"hasCache"] boolValue];
+            if (hasPrev) {
+                [target removeAllObjects];
+                [target addEntriesFromDictionary:prev];
+                target[@"running"] = @NO;
+                target[@"status"] = @"扫描超时已自动停止 · 显示上次结果 · 点「重新扫描」重试";
+            } else {
+                target[@"items"] = @[];
+                target[@"count"] = @0;
+                target[@"status"] = @"扫描超时已自动停止 · 点「重新扫描」重试";
+            }
+            if ([self.mode isEqualToString:self.scanMode]) self.state = target;
+            if ([self.mode isEqualToString:@"home"]) [self refreshHomeState];
+        } else if ([target[@"finishedAt"] isKindOfClass:[NSNumber class]]) {
+            // 正常结束的凭据是扫描器写进状态的 finishedAt（数字）。进程被杀 / 崩溃时
+            // 状态只有半截（finishedAt 缺失或 null），不能当结果缓存——否则下次启动
+            // 会把它当成「已完成」显示。
+            [self saveScanCache];
+        } else {
+            target[@"status"] = @"扫描意外中断 · 点「重新扫描」重试";
+        }
         [self updateStatusItem];
         // 扫描完成后自动刷新菜单栏文字（后台常驻进程也会走到这里）
         [self refreshTrashState];
@@ -216,6 +339,8 @@
 /// 中断收尾：丢弃本轮未完成结果，恢复显示上次落盘缓存（不覆盖旧缓存）。
 - (void)finishCanceledScan {
     self.scanCanceled = NO;
+    self.scanTimedOut = NO;
+    self.scanProgressSig = nil;
     if (self.pollTimer) {
         [self.pollTimer invalidate];
         self.pollTimer = nil;
@@ -418,10 +543,23 @@ static NSString *ACHomeTitle(NSString *mode) {
     if (!data.length) return st;
     id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
     if (![obj isKindOfClass:[NSDictionary class]] || ![obj count]) return st;
+    // 缓存结构版本：带了版本但不等于当前值 → 整份作废回退空状态（下次重扫）。
+    // 早期缓存没有这个键，按当前结构兼容读取。
+    id schemaVal = obj[@"schemaVersion"];
+    if (schemaVal != nil) {
+        NSInteger schema = [schemaVal isKindOfClass:[NSNumber class]] ? [schemaVal integerValue] : -1;
+        if (schema != ACStateSchemaVersion()) return st;
+    }
     [st addEntriesFromDictionary:obj];
     st[@"mode"] = mode;
     st[@"running"] = @NO;
     st[@"hasCache"] = @YES;
+    // JSON 里的 null 是 NSNull（不是 nil）：后面多处直接对 finishedAt / rulesVersion
+    // 调 doubleValue / integerValue 会抛 unrecognized selector。扫描子进程被杀时
+    // 存下的半成品状态就可能带 finishedAt: null——这里统一摘掉，回落到「没有」。
+    for (NSString *k in @[@"finishedAt", @"rulesVersion"]) {
+        if (st[k] == [NSNull null]) [st removeObjectForKey:k];
+    }
     if ([mode isEqualToString:@"junk"]) {
         st[@"status"] = @"显示上次缓存扫描结果 · 点「重新扫描」更新";
     } else if ([mode isEqualToString:@"startup"]) {
@@ -446,6 +584,7 @@ static NSString *ACHomeTitle(NSString *mode) {
     snap[@"mode"] = mode;
     snap[@"running"] = @NO;
     snap[@"hasCache"] = @YES;
+    snap[@"schemaVersion"] = @(ACStateSchemaVersion());
     [snap removeObjectForKey:@"pending"];
     NSData *data = [NSJSONSerialization dataWithJSONObject:snap options:0 error:NULL];
     if (data) [data writeToFile:[self cachePathForMode:mode] atomically:YES];

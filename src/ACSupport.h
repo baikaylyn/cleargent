@@ -59,3 +59,10 @@ BOOL ACIsDirectTrashChildPath(NSString *path);
 /// 从「系统设置 → 通用 → 登录项与扩展 → 登录时打开」移除一条登记项（只移除登记，不删除应用）。
 /// 找不到或系统拒绝时返回 NO。
 BOOL ACRemoveLoginItemNamed(NSString *name);
+
+/// 菜单栏颜色设置用的十六进制颜色解析（接受 #RGB / #RRGGBB，带不带 # 都行）。
+/// 格式不合法返回 nil。
+NSColor *ACColorFromHexString(NSString *raw);
+
+/// NSColor → "#RRGGBB"（sRGB 取整）。
+NSString *ACColorHexString(NSColor *color);

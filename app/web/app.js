@@ -344,6 +344,8 @@ function loadIcons(paths) {
 
 /* ---------------- 渲染 ---------------- */
 
+let filtersSig = "";
+
 function renderFilters() {
   const risks = [
     { key: null, label: "全部", count: state.items.length, color: "var(--text-3)" },
@@ -367,11 +369,11 @@ function renderFilters() {
     el("risk-filters").before(bar);
   }
   const denom = Math.max(1, state.items.length);
-  bar.innerHTML = risks.slice(1).filter((r) => r.count > 0).map((r) =>
+  const barHTML = risks.slice(1).filter((r) => r.count > 0).map((r) =>
     `<i style="width:${(r.count / denom * 100).toFixed(2)}%;background:${r.color}"></i>`
   ).join("");
 
-  el("risk-filters").innerHTML = risks.map((r) => `
+  const riskHTML = risks.map((r) => `
     <div class="filter ${state.riskFilter === r.key ? "on" : ""}" data-risk="${r.key ?? ""}"
          style="--fc:${r.key ? RISK_COLOR[r.key] : "var(--accent)"}">
       <span class="dot" style="background:${r.color}"></span>
@@ -386,7 +388,7 @@ function renderFilters() {
   }
   const entries = Object.entries(locs).sort((a, b) => b[1].count - a[1].count);
 
-  el("loc-filters").innerHTML = [
+  const locHTML = [
     `<div class="filter ${state.locFilter === null ? "on" : ""}" data-loc="" style="--fc:var(--accent)">
        <span class="label">全部位置</span><span class="count">${state.items.length}</span>
      </div>`,
@@ -397,6 +399,15 @@ function renderFilters() {
         <span class="label">${esc(v.short)}</span><span class="count">${v.count}</span>
       </div>`),
   ].join("");
+
+  // 内容没变就不重建筛选条（扫描轮询每 0.6 秒一次，没必要反复 innerHTML）
+  const sig = [state.riskFilter, state.locFilter, isUninstall(), barHTML, riskHTML, locHTML].join("\u0001");
+  if (sig === filtersSig) return;
+  filtersSig = sig;
+
+  bar.innerHTML = barHTML;
+  el("risk-filters").innerHTML = riskHTML;
+  el("loc-filters").innerHTML = locHTML;
 
   el("risk-filters").querySelectorAll(".filter").forEach((n) => {
     n.onclick = () => {
@@ -414,14 +425,92 @@ function renderFilters() {
   });
 }
 
+// 列表增量渲染：按 path 复用每一行的 DOM 节点，只重建内容真的变了的行。
+// 扫描中每 0.6 秒轮询一次——以前每次整块 innerHTML 会把上百行全部重建、重放入场动画。
+const listRowCache = new Map(); // path → { html, node }
+
+function makeRowNode(html) {
+  const tpl = document.createElement("template");
+  tpl.innerHTML = html.trim();
+  return tpl.content.firstElementChild;
+}
+
+function bindRowClick(row) {
+  row.onclick = (e) => {
+    const path = row.dataset.path;
+    // 锁图标是勾选框内的 SVG 子节点，不能只判断 e.target 自身的 dataset
+    const checkEl = e.target.closest ? e.target.closest("[data-check]") : null;
+    if (checkEl) {
+      toggleSelect(checkEl.dataset.check || path);
+      return;
+    }
+    state.inspecting = state.inspecting === path ? null : path;
+    render();
+  };
+}
+
+function uninstallRowHTML(it) {
+  const sel = state.inspecting === it.path;
+  const sub = [it.bundleId || "无 bundle id", `版本 ${it.version || "未知"}`];
+  sub.push(it.residualCount
+    ? `关联 ${it.residualCount} 项 · ${formatSize(it.residualBytes)}`
+    : "没有关联文件");
+  return `
+    <div class="row ${sel ? "sel" : ""}" data-path="${esc(it.path)}">
+      ${appIconHTML(it.path)}
+      <div class="row-main">
+        <div class="row-name">${esc(it.name)}</div>
+        ${spaceDiffRowHTML(it)}
+      </div>
+      <div class="row-size">${(it.sizeApprox ? "≥ " : "") + formatSize(it.totalBytes)}</div>
+      <div class="badge ${it.risk}">${it.risk === "protected" ? "系统" : (it.running ? "运行中" : "可卸载")}</div>
+    </div>`;
+}
+
+function itemRowHTML(it) {
+  const checked = state.selection.has(it.path);
+  const readOnly = isReadOnly(it);
+  const locked = isLocked(it);
+  const unlockedProtected = it.risk === "protected" && !locked && !readOnly;
+  const sel = state.inspecting === it.path;
+  const sub = [it.kind];
+  if (isStartup() && it.locationShort && it.locationShort !== it.kind) sub.push(it.locationShort);
+  if (it.appName && it.appName !== it.name) sub.push(it.appName);
+  if (it.mtime) sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
+  if (it.running) sub.push("运行中");
+  const sizeText = isLoginItem(it) ? "登录项" : ((it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes));
+  const checkHTML = readOnly
+    ? `<div class="check locked readonly" title="汇总说明项，只用于展示，不能直接删除">${LOCK_SVG}</div>`
+    : `<div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
+           data-check="${esc(it.path)}"
+           title="${readOnly ? (it.readOnly && !it.summaryOnly ? "系统/全局项，只读展示，不能直接删除" : "汇总说明项，只用于展示，不能直接删除") : (locked ? "建议保留项，点击解锁后可选择" : "")}">${locked ? LOCK_SVG : ""}</div>`;
+  return `
+    <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""} ${isLarge() ? "full-path" : ""}" data-path="${esc(it.path)}">
+      ${checkHTML}
+      <div class="row-main">
+        <div class="row-name">${esc(isLarge() ? largePathText(it) : it.name)}</div>
+        ${spaceDiffRowHTML(it)}
+      </div>
+      <div class="row-size">${sizeText}</div>
+      <div class="badge ${it.risk} ${isLarge() ? "wide" : ""}">${esc(itemStatusLabel(it))}</div>
+    </div>`;
+}
+
 function renderList() {
   const rows = filtered();
   const list = el("list");
   const empty = el("empty");
 
+  const clearRows = () => {
+    for (const rec of listRowCache.values()) rec.node.remove();
+    listRowCache.clear();
+    if (list.firstChild) list.textContent = "";
+  };
+
   if (!state.items.length) {
     list.style.display = "none";
     empty.style.display = "flex";
+    clearRows();
     el("empty-t1").textContent = state.running
       ? "正在扫描…"
       : (isUninstall() ? "还没有扫描过应用"
@@ -448,6 +537,7 @@ function renderList() {
   if (!rows.length) {
     list.style.display = "none";
     empty.style.display = "flex";
+    clearRows();
     if (state.query.trim()) {
       el("empty-t1").textContent = `没有找到「${state.query.trim()}」`;
       el("empty-t2").textContent =
@@ -462,59 +552,39 @@ function renderList() {
   list.style.display = "block";
   empty.style.display = "none";
 
-  if (isUninstall()) {
-    list.innerHTML = rows.map((it) => {
-      const sel = state.inspecting === it.path;
-      const sub = [it.bundleId || "无 bundle id", `版本 ${it.version || "未知"}`];
-      sub.push(it.residualCount
-        ? `关联 ${it.residualCount} 项 · ${formatSize(it.residualBytes)}`
-        : "没有关联文件");
-      return `
-        <div class="row ${sel ? "sel" : ""}" data-path="${esc(it.path)}">
-          ${appIconHTML(it.path)}
-          <div class="row-main">
-            <div class="row-name">${esc(it.name)}</div>
-            ${spaceDiffRowHTML(it)}
-          </div>
-          <div class="row-size">${(it.sizeApprox ? "≥ " : "") + formatSize(it.totalBytes)}</div>
-          <div class="badge ${it.risk}">${it.risk === "protected" ? "系统" : (it.running ? "运行中" : "可卸载")}</div>
-        </div>`;
-    }).join("");
-    bindRowClicks(list);
-    loadIcons(rows.map((it) => it.path));
-    return;
+  const un = isUninstall();
+  const wanted = [];
+  const seen = new Set();
+  for (const it of rows) {
+    const html = un ? uninstallRowHTML(it) : itemRowHTML(it);
+    let rec = listRowCache.get(it.path);
+    if (!rec) {
+      const node = makeRowNode(html);
+      bindRowClick(node);
+      rec = { html, node };
+      listRowCache.set(it.path, rec);
+    } else if (rec.html !== html) {
+      const node = makeRowNode(html);
+      bindRowClick(node);
+      rec.node.replaceWith(node);
+      rec.node = node;
+      rec.html = html;
+    }
+    wanted.push(rec.node);
+    seen.add(it.path);
   }
+  // 已经不在当前筛选结果里的行直接移除
+  for (const [path, rec] of Array.from(listRowCache)) {
+    if (!seen.has(path)) { rec.node.remove(); listRowCache.delete(path); }
+  }
+  // 顺序对齐：只在位置不对时移动节点，已有节点不重建
+  for (let i = 0; i < wanted.length; i++) {
+    const cur = list.children[i];
+    if (cur !== wanted[i]) list.insertBefore(wanted[i], cur || null);
+  }
+  while (list.children.length > wanted.length) list.lastElementChild.remove();
 
-  list.innerHTML = rows.map((it) => {
-    const checked = state.selection.has(it.path);
-    const readOnly = isReadOnly(it);
-    const locked = isLocked(it);
-    const unlockedProtected = it.risk === "protected" && !locked && !readOnly;
-    const sel = state.inspecting === it.path;
-    const sub = [it.kind];
-    if (isStartup() && it.locationShort && it.locationShort !== it.kind) sub.push(it.locationShort);
-    if (it.appName && it.appName !== it.name) sub.push(it.appName);
-    if (it.mtime) sub.push(`${formatDate(it.mtime)} ${daysAgoText(it.mtime)}`);
-    if (it.running) sub.push("运行中");
-    const sizeText = isLoginItem(it) ? "登录项" : ((it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes));
-    const checkHTML = readOnly
-      ? `<div class="check locked readonly" title="汇总说明项，只用于展示，不能直接删除">${LOCK_SVG}</div>`
-      : `<div class="check ${checked ? "on" : ""} ${locked ? "locked lockable" : ""} ${unlockedProtected ? "unlocked-protected" : ""}"
-             data-check="${esc(it.path)}"
-             title="${readOnly ? (it.readOnly && !it.summaryOnly ? "系统/全局项，只读展示，不能直接删除" : "汇总说明项，只用于展示，不能直接删除") : (locked ? "建议保留项，点击解锁后可选择" : "")}">${locked ? LOCK_SVG : ""}</div>`;
-    return `
-      <div class="row ${sel ? "sel" : ""} ${readOnly ? "readonly" : ""} ${isLarge() ? "full-path" : ""}" data-path="${esc(it.path)}">
-        ${checkHTML}
-        <div class="row-main">
-          <div class="row-name">${esc(isLarge() ? largePathText(it) : it.name)}</div>
-          ${spaceDiffRowHTML(it)}
-        </div>
-        <div class="row-size">${sizeText}</div>
-        <div class="badge ${it.risk} ${isLarge() ? "wide" : ""}">${esc(itemStatusLabel(it))}</div>
-      </div>`;
-  }).join("");
-
-  bindRowClicks(list);
+  if (un) loadIcons(rows.map((it) => it.path));
 }
 
 /* ---------------- 扫描过程：流动感 ---------------- */
@@ -900,22 +970,6 @@ function hideMapTip() {
   if (mapTip) mapTip.classList.remove("on");
 }
 
-function bindRowClicks(list) {
-  list.querySelectorAll(".row").forEach((row) => {
-    row.onclick = (e) => {
-      const path = row.dataset.path;
-      // 锁图标是勾选框内的 SVG 子节点，不能只判断 e.target 自身的 dataset
-      const checkEl = e.target.closest ? e.target.closest("[data-check]") : null;
-      if (checkEl) {
-        toggleSelect(checkEl.dataset.check || path);
-        return;
-      }
-      state.inspecting = state.inspecting === path ? null : path;
-      render();
-    };
-  });
-}
-
 function renderDetail() {
   const box = el("detail");
   const it = state.items.find((i) => i.path === state.inspecting);
@@ -923,6 +977,7 @@ function renderDetail() {
     box.classList.remove("on");
     box.classList.remove("tall");
     box.innerHTML = "";
+    box._lastHtml = null;
     return;
   }
 
@@ -941,7 +996,7 @@ function renderDetail() {
   const sizeText = (it.sizeApprox ? "≥ " : "") + formatSize(it.sizeBytes);
   const trusted = isLarge() && it.backupState === "trusted";
 
-  box.innerHTML = `
+  const html = `
     <div class="detail-head">
       <span class="chip" style="color:${RISK_COLOR[it.risk]};
         background:color-mix(in srgb, ${RISK_COLOR[it.risk]} 13%, transparent)">${trusted ? "放心清理" : riskFull(it.risk, it)}</span>
@@ -1003,6 +1058,14 @@ function renderDetail() {
       <div class="spacer"></div>
       <button class="ghost" id="close-detail">收起</button>
     </div>`;
+
+  // 详情内容没变就不重建（轮询时不重置面板内滚动条，也不重绑事件）
+  if (box._lastHtml === html) {
+    markDetailScroll();
+    return;
+  }
+  box._lastHtml = html;
+  box.innerHTML = html;
 
   const revealBtn = el("reveal-btn");
   if (revealBtn) revealBtn.onclick = () => reveal(it.revealPath || it.path);
@@ -1070,7 +1133,7 @@ function renderUninstallDetail(app) {
   const allSelected = residuals.length > 0 && selected.length === residuals.length;
   const total = app.sizeBytes + selBytes;
 
-  box.innerHTML = `
+  const html = `
     <div class="detail-head">
       ${appIconHTML(app.path, "big")}
       <span class="chip" style="color:${RISK_COLOR[app.risk]};
@@ -1112,6 +1175,14 @@ function renderUninstallDetail(app) {
         卸载应用${total ? " · " + formatSize(total) : ""}
       </button>
     </div>`;
+
+  if (box._lastHtml === html) {
+    loadIcons([app.path]);
+    markDetailScroll();
+    return;
+  }
+  box._lastHtml = html;
+  box.innerHTML = html;
 
   el("reveal-btn").onclick = () => reveal(app.path);
   el("close-detail").onclick = () => { state.inspecting = null; render(); };
@@ -1336,12 +1407,17 @@ function renderHeader() {
 
   const totalSize = state.items.reduce((s, i) => s + displaySize(i), 0);
   // 摘要做成「小标签 + 大数字」的统计块，而不是一行等字号文字
-  el("summary").innerHTML = state.items.length
+  const summaryHTML = state.items.length
     ? `<span class="sum-n">${state.items.length} <em>${
         isUninstall() ? "个应用" : "项"}</em></span>
        <span class="sum-sep"></span>
        <span class="sum-size">${formatSize(totalSize)}</span>`
     : "";
+  const sumEl = el("summary");
+  if (sumEl._html !== summaryHTML) {
+    sumEl._html = summaryHTML;
+    sumEl.innerHTML = summaryHTML;
+  }
 }
 
 /* 废纸篓事件提示条：由原生在检测到 App 被删除后推送 */
@@ -1563,6 +1639,14 @@ function pulseMain() {
   m.classList.add("is-swapping");
 }
 
+// 说明文字只跟当前分区有关：同一分区的轮询不再反复解析这段 HTML
+function setNoteText(key, html) {
+  const n = el("note-text");
+  if (n.dataset.noteKey === key) return;
+  n.dataset.noteKey = key;
+  n.innerHTML = html;
+}
+
 function render() {
   // 模式是这个界面的"主题"：整窗强调色、极光、页签都跟着它走
   document.body.dataset.mode = state.mode;
@@ -1583,10 +1667,10 @@ function render() {
     b.classList.toggle("on", b.dataset.mode === state.mode);
   });
   if (isHome()) {
-    el("note-text").innerHTML = `主页是六个页面的总览：每张卡片显示该页有几项、占多大、<br>
+    setNoteText("home", `主页是六个页面的总览：每张卡片显示该页有几项、占多大、<br>
        其中多少项可以放心清。<br><br>
        想动手就点「查看」进对应页面；只刷新某一页点「重扫」。<br><br>
-       「全部重扫」会依次跑完六页，扫的过程中可以切到任意页面查看，清理/卸载等操作项会暂时置灰；需要停止可点顶栏「中断扫描」。`;
+       「全部重扫」会依次跑完六页，扫的过程中可以切到任意页面查看，清理/卸载等操作项会暂时置灰；需要停止可点顶栏「中断扫描」。`);
     renderBanner();
     renderHeader();
     renderRecentCard();
@@ -1601,7 +1685,7 @@ function render() {
     const n = el(id); if (n) n.style.display = "";
   });
 
-  el("note-text").innerHTML = isJunk()
+  setNoteText(state.mode, isJunk()
     ? `缓存模式只清理已安装应用的可再生成缓存、日志和崩溃报告。<br><br>
        不会删除账号、设置、文档或存档。缓存项默认勾选「应用未运行且 ≥ 10MB」，
        日志与崩溃报告默认勾选「≥ 7 天未改动且 ≥ 100KB」——刚生成的那几份可能还要用于排查，所以不预勾。<br><br>
@@ -1633,7 +1717,7 @@ function render() {
            不碰账号、密码、书签、.ssh 密钥和 TCC 权限库；删除仍先进入废纸篓，可撤销；Safari 记录和系统最近使用列表需先给 ClearGent 完全磁盘访问权限。`
         : `只列出在系统中找不到对应应用的数据。<br><br>
            所有删除都进废纸篓，可随时恢复。<br><br>
-           系统组件一律不列出。`))));
+           系统组件一律不列出。`)))));
   renderBanner();
   renderHeader();
   renderRecentCard();
@@ -2477,13 +2561,16 @@ async function trashPaths(itemPaths) {
     setResult("这是汇总说明项，不能直接删除；请选择对应的可清理子项", true);
     return;
   }
-  // 系统最近使用列表 / Safari 记录受 macOS 隐私保护：没有完全磁盘访问权限时
-  // 直接去删会被 TCC 拦下（Finder 也会弹「没有访问许可」），先引导授权再继续。
+  // 系统最近使用列表 / Safari 记录 / 沙盒容器缓存受 macOS 隐私保护：没有完全
+  // 磁盘访问权限时直接去删会被 TCC 拦下（Finder 也会弹「没有访问许可」），
+  // 先引导授权再继续。
   if (included.some((i) => i.needsFda)) {
     if (!state.trash) await loadTrashInfo();
     if (!(state.trash && state.trash.exact)) {
+      const fdaWhat = included.some((i) => i.location === "junkContainers")
+        ? "应用沙盒容器里的缓存" : "最近使用列表 / Safari 数据";
       await promptFullDiskAccess(() => trashPaths(itemPaths),
-        `这条记录受 macOS 隐私保护（最近使用列表 / Safari 数据），需要「完全磁盘访问权限」才能清理。<br><br>
+        `这条记录受 macOS 隐私保护（${fdaWhat}），需要「完全磁盘访问权限」才能清理。<br><br>
          点「打开设置」后，在「隐私与安全性 › 完全磁盘访问权限」里勾选 ClearGent，
          回到这里会自动继续；也可以先不清理，不会删除任何文件。`);
       return;
@@ -2703,11 +2790,16 @@ async function scan() {
   state.autoSelectedFor = null;
   state.recent = [];
   state.flowSig = "";
-  await fetch("/api/scan", {
+  const res = await fetch("/api/scan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ mode: state.mode, quick: isLarge() && largeQuick() }),
   });
+  const data = await res.json().catch(() => ({}));
+  // 启动失败（如缺少 Python / 无法拉起扫描进程）要让用户看见，而不是静默没反应
+  if (data && data.ok === false) {
+    setResult(data.error || "扫描未能启动", true);
+  }
   await pull();
 }
 

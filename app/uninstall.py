@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import os
 import plistlib
 import time
@@ -18,6 +19,7 @@ import core
 HOME = core.HOME
 DAY = 86400
 SIZE_CAP = 200_000
+UNINSTALL_WORKERS = 4
 RULES_VERSION = 1
 
 APP_ROOTS = ["/Applications", os.path.join(HOME, "Applications")]
@@ -323,6 +325,80 @@ def _residual_item(path: str, rel: str):
     }
 
 
+_RESIDUAL_ORDER = {r[1]: i for i, r in enumerate(RESIDUAL_ROOTS)}
+
+
+def _app_item(app, residuals_source, bids, names):
+    """统计单个应用的体积与关联文件，返回待排序的结果条目（线程安全：只读入参）。"""
+    app_size, app_approx = _size_capped(app["path"])
+    mtime = core.mtime_of(app["path"]) or 0
+    age_days = int(max(0, (time.time() - mtime) / DAY)) if mtime else 9999
+
+    residuals = []
+    seen = set()
+    for path, rel in residuals_source:
+        if path in seen:
+            continue
+        seen.add(path)
+        item = _residual_item(path, rel)
+        residuals.append(item)
+
+    residuals.sort(key=lambda r: (_RESIDUAL_ORDER.get(r["location"], 99),
+                                  -r["sizeBytes"]))
+    residual_bytes = sum(r["sizeBytes"] for r in residuals)
+    default_bytes = sum(r["sizeBytes"] for r in residuals
+                       if r["defaultSelect"])
+
+    running = (app["bid"].lower() in bids) or (app["nameKey"] in names)
+    system = app["system"]
+    risk = "protected" if system else ("caution" if running else "safe")
+
+    if system:
+        what = "「%s」是 Apple 系统自带应用，ClearGent 不会卸载它。" % app["name"]
+        why = "系统应用与 macOS 深度集成，删除会破坏系统功能。"
+    else:
+        what = "「%s」的应用包，版本 %s。" % (
+            app["name"], app["version"] or "未知")
+        if app["ios"]:
+            what = ("「%s」是 Mac 上从 App Store 安装的 iPhone / iPad 应用，"
+                    "版本 %s。它是扁平结构的「包裹式」应用包，"
+                    "数据放在沙盒与共享容器里。" % (
+                        app["name"], app["version"] or "未知"))
+        why = ("卸载会把应用本体和下面勾选的关联文件一起移入废纸篓，"
+               "可随时撤销。未勾选的数据（如支持数据、容器）会保留。")
+        if running:
+            why += " 该应用正在运行，卸载前 ClearGent 会先尝试正常退出它。"
+
+    return {
+        "id": app["path"],
+        "name": app["name"],
+        "path": app["path"],
+        "bundleId": app["bid"],
+        "version": app["version"],
+        "sizeBytes": app_size,
+        "sizeApprox": app_approx,
+        "totalBytes": app_size + residual_bytes,
+        "residualBytes": residual_bytes,
+        "residualCount": len(residuals),
+        "defaultResidualBytes": default_bytes,
+        "residuals": residuals,
+        "mtime": mtime,
+        "ageDays": age_days,
+        "risk": risk,
+        "kind": "应用程序",
+        "category": "app",
+        "location": "applications",
+        "locationShort": "应用程序",
+        "whatItIs": what,
+        "whyLeft": why,
+        "confidence": "high",
+        "evidence": [r["name"] for r in residuals[:8]] or ["没有找到关联文件"],
+        "running": running,
+        "defaultSelect": risk == "safe",
+        "mode": "uninstall",
+    }
+
+
 class UninstallState:
     def __init__(self):
         self.items = []
@@ -369,82 +445,32 @@ def run_uninstall_scan(state: UninstallState):
         found = []
         total = max(1, len(apps))
 
-        for index, app in enumerate(apps):
-            state.status = "正在统计 %s…" % app["name"]
-            app_size, app_approx = _size_capped(app["path"])
-            mtime = core.mtime_of(app["path"]) or 0
-            age_days = int(max(0, (time.time() - mtime) / DAY)) if mtime else 9999
-
-            residuals = []
-            seen = set()
-            for path, rel in residual_by_app.get(index, []):
-                if path in seen:
+        with concurrent.futures.ThreadPoolExecutor(
+                max_workers=UNINSTALL_WORKERS,
+                thread_name_prefix="uninstall") as pool:
+            futures = {
+                pool.submit(_app_item, app,
+                            residual_by_app.get(index, []),
+                            bids, names): (index, app)
+                for index, app in enumerate(apps)
+            }
+            done = 0
+            indexed = []
+            for fut in concurrent.futures.as_completed(futures):
+                index, app = futures[fut]
+                done += 1
+                try:
+                    item = fut.result()
+                except Exception:  # 单个应用统计失败不拖垮整轮
                     continue
-                seen.add(path)
-                item = _residual_item(path, rel)
-                residuals.append(item)
+                indexed.append((index, item))
+                indexed.sort(key=lambda pair: (-pair[1]["totalBytes"], pair[0]))
+                state.items = [it for _, it in indexed]
+                state.progress = 0.05 + 0.9 * done / total
+                state.status = "正在统计 %d/%d 个应用…" % (done, total)
 
-            order = {r[1]: i for i, r in enumerate(RESIDUAL_ROOTS)}
-            residuals.sort(key=lambda r: (order.get(r["location"], 99),
-                                          -r["sizeBytes"]))
-            residual_bytes = sum(r["sizeBytes"] for r in residuals)
-            default_bytes = sum(r["sizeBytes"] for r in residuals
-                               if r["defaultSelect"])
-
-            running = (app["bid"].lower() in bids) or (app["nameKey"] in names)
-            system = app["system"]
-            risk = "protected" if system else ("caution" if running else "safe")
-
-            if system:
-                what = "「%s」是 Apple 系统自带应用，ClearGent 不会卸载它。" % app["name"]
-                why = "系统应用与 macOS 深度集成，删除会破坏系统功能。"
-            else:
-                what = "「%s」的应用包，版本 %s。" % (
-                    app["name"], app["version"] or "未知")
-                if app["ios"]:
-                    what = ("「%s」是 Mac 上从 App Store 安装的 iPhone / iPad 应用，"
-                            "版本 %s。它是扁平结构的「包裹式」应用包，"
-                            "数据放在沙盒与共享容器里。" % (
-                                app["name"], app["version"] or "未知"))
-                why = ("卸载会把应用本体和下面勾选的关联文件一起移入废纸篓，"
-                       "可随时撤销。未勾选的数据（如支持数据、容器）会保留。")
-                if running:
-                    why += " 该应用正在运行，卸载前 ClearGent 会先尝试正常退出它。"
-
-            found.append({
-                "id": app["path"],
-                "name": app["name"],
-                "path": app["path"],
-                "bundleId": app["bid"],
-                "version": app["version"],
-                "sizeBytes": app_size,
-                "sizeApprox": app_approx,
-                "totalBytes": app_size + residual_bytes,
-                "residualBytes": residual_bytes,
-                "residualCount": len(residuals),
-                "defaultResidualBytes": default_bytes,
-                "residuals": residuals,
-                "mtime": mtime,
-                "ageDays": age_days,
-                "risk": risk,
-                "kind": "应用程序",
-                "category": "app",
-                "location": "applications",
-                "locationShort": "应用程序",
-                "whatItIs": what,
-                "whyLeft": why,
-                "confidence": "high",
-                "evidence": [r["name"] for r in residuals[:8]] or ["没有找到关联文件"],
-                "running": running,
-                "defaultSelect": risk == "safe",
-                "mode": "uninstall",
-            })
-
-            found.sort(key=lambda x: -x["totalBytes"])
-            state.items = list(found)
-            state.progress = 0.05 + 0.9 * (index + 1) / total
-
-        found.sort(key=lambda x: -x["totalBytes"])
+        indexed.sort(key=lambda pair: (-pair[1]["totalBytes"], pair[0]))
+        found = [it for _, it in indexed]
         state.items = found
         state.progress = 1.0
         total_size = sum(i["totalBytes"] for i in state.items)

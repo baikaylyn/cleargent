@@ -736,8 +736,10 @@
                        stringByAppendingPathComponent:@"app/usage.py"];
     if (![[NSFileManager defaultManager] fileExistsAtPath:usage]) return 0;
 
+    NSString *pythonPath = ACPythonInterpreterPath();
+    if (!pythonPath) return 0;
     NSTask *task = [[NSTask alloc] init];
-    task.launchPath = @"/usr/bin/python3";
+    task.launchPath = pythonPath;
     task.arguments = @[usage, flag];
     task.environment = @{ @"PATH": @"/usr/bin:/bin:/usr/sbin:/sbin",
                           @"HOME": NSHomeDirectory(),

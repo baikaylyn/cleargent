@@ -18,3 +18,6 @@ AGENTS.md
 
 # 宣传片素材（大文件只放 Release，不入库）
 promo/
+
+# 内嵌 Python 运行时（约 66MB，build.sh 首次从本机 DeepCleanGent 复制；不入库）
+vendor/

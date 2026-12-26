@@ -35,6 +35,10 @@
 @property (nonatomic, copy) NSString *scanMode;      // 正在跑的那次扫描属于哪个模式
 @property (nonatomic, strong) NSTask *scanTask;
 @property (nonatomic, strong) NSTimer *pollTimer;
+// 扫描看门狗：状态签名（status/progress/count/finishedAt）多久没变就判卡死
+@property (nonatomic, copy) NSString *scanProgressSig;
+@property (nonatomic, assign) NSTimeInterval scanProgressAt;
+@property (nonatomic, assign) BOOL scanTimedOut;
 @property (nonatomic, strong) NSTimer *pendingTimer;
 @property (nonatomic, strong) NSTimer *menuRefreshTimer;   // 菜单栏缓存总量的定时刷新
 @property (nonatomic, strong) NSTimer *updateCheckTimer;   // 常驻期间低频检查更新
@@ -83,7 +87,11 @@
 @property (nonatomic, strong) id headerView;              // ACMenuHeaderView
 @property (nonatomic, strong) NSTimer *animTimer;         // 动画时钟
 @property (nonatomic, assign) NSTimeInterval animClock;
-@property (nonatomic, strong) NSAttributedString *lastShownTitle;  // 归零期间顶住菜单栏文字的上一份值
+@property (nonatomic, copy) NSString *lastShownText;   // 归零期间顶住菜单栏文字的上一份值
+@property (nonatomic, assign) BOOL lastShownGray;        // 上一份值是否为「仅谨慎项」灰字
+@property (nonatomic, copy) NSString *menuBarColorPickKind;  // 取色面板正在改哪一项：text / icon
+@property (nonatomic, strong) id menuBarTextColorRow;    // ACMenuColorRowView（文字）
+@property (nonatomic, strong) id menuBarIconColorRow;    // ACMenuColorRowView（图标）
 // 左上角废纸篓悬浮窗
 @property (nonatomic, strong) NSPanel *trashWidget;
 @property (nonatomic, strong) NSTextField *widgetSub;

@@ -13,18 +13,25 @@
 
 from __future__ import annotations
 
+import concurrent.futures
 import glob
 import hashlib
 import os
 import plistlib
 import re
 import stat
+import threading
 import time
 
 import core
 import backup
 
 HOME = core.HOME
+
+# 顶层目录并发数（os.scandir 是 I/O 型，4 路足够；再高在 SSD 上收益有限）
+WALK_WORKERS = 4
+# 并行 walk 共同写入 found / state.items，统一加锁
+_LOCK = threading.RLock()
 
 MIN_SIZE = 200 * 1024 * 1024        # 200MB 以下不进大文件列表
 MAX_ITEMS = 200                      # 只留最大的 200 个，列表才有意义
@@ -190,11 +197,13 @@ def _make_item(path: str, size: int, approx: bool, scanned_dirs: int):
 def _add(state, found, path, size, approx):
     if size < MIN_SIZE:
         return
-    found.append(_make_item(path, size, approx, state.scanned_dirs))
-    if len(found) > MAX_ITEMS * 2:
-        found.sort(key=lambda x: -x["sizeBytes"])
-        del found[MAX_ITEMS:]
-    state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
+    item = _make_item(path, size, approx, state.scanned_dirs)
+    with _LOCK:
+        found.append(item)
+        if len(found) > MAX_ITEMS * 2:
+            found.sort(key=lambda x: -x["sizeBytes"])
+            del found[MAX_ITEMS:]
+        state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
 
 
 def _add_dir(state, found, path, size, approx, kind="目录（多小文件）"):
@@ -215,11 +224,12 @@ def _add_dir(state, found, path, size, approx, kind="目录（多小文件）"):
         item["whyLeft"] = ("大文件模式按体积找占地方的东西：这种目录通常是一堆小文件堆出来的。"
                            "删除会整个目录进废纸篓、可恢复；确认不是应用数据或项目源码再动手。")
     item["evidence"] = ["%s · 目录汇总" % _human(size), item["name"]]
-    found.append(item)
-    if len(found) > MAX_ITEMS * 2:
-        found.sort(key=lambda x: -x["sizeBytes"])
-        del found[MAX_ITEMS:]
-    state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
+    with _LOCK:
+        found.append(item)
+        if len(found) > MAX_ITEMS * 2:
+            found.sort(key=lambda x: -x["sizeBytes"])
+            del found[MAX_ITEMS:]
+        state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
 
 
 
@@ -451,12 +461,13 @@ def _add_composite_hidden(state, found, path, app_name):
     # 如果确实没拆出任何子项（例如目录结构异常），退回整目录汇总
     if not local and not pending:
         return total
-    found.extend(local)
-    if len(found) > MAX_ITEMS * 2:
-        found.sort(key=lambda x: -x["sizeBytes"])
-        del found[MAX_ITEMS:]
-    state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
-    state._pending_sessions.extend(pending)
+    with _LOCK:
+        found.extend(local)
+        if len(found) > MAX_ITEMS * 2:
+            found.sort(key=lambda x: -x["sizeBytes"])
+            del found[MAX_ITEMS:]
+        state.items = sorted(found, key=lambda x: -x["sizeBytes"])[:MAX_ITEMS]
+        state._pending_sessions.extend(pending)
     return total
 
 
@@ -1031,22 +1042,51 @@ def _apply_backup_verification(state, found):
     state._pending_sessions = []
 
 
+def _walk_special_dir(state, found, path, name):
+    """主目录顶层的隐藏目录 / 原子包目录：只统计体积（或拆分复合目录），不递归 walk。
+
+    返回 (体积, 是否已产出条目)。可并行调用（内部 _add/_add_dir 有锁）。
+    """
+    if name.startswith("."):
+        if name in COMPOSITE_HIDDEN:
+            size = _add_composite_hidden(state, found, path,
+                                          COMPOSITE_HIDDEN[name]["appName"])
+            return size, size >= DIR_MIN_SIZE
+        size, approx = _dir_size(path)
+        if size >= MIN_SIZE:
+            _add_dir(state, found, path, size, approx, "隐藏目录（占用）")
+            return size, True
+        return size, False
+    size, approx = _dir_size(path)
+    if size >= MIN_SIZE:
+        _add(state, found, path, size, approx)
+        return size, True
+    return size, False
+
+
 def _walk(state, path: str, found, started: float, top: str,
-          depth: int = 0, allow_aggregate: bool = True):
-    """统计目录体积。返回 (目录总体积, 是否已产出 ≥200MB 的条目)。"""
+          depth: int = 0, allow_aggregate: bool = True, pool=None):
+    """统计目录体积。返回 (目录总体积, 是否已产出 ≥200MB 的条目)。
+
+    pool：仅在主目录那一层（depth 0）把普通子目录提交到线程池并行 walk，
+    其余层级单线程递归 —— 避免线程池里的任务互相等、把 worker 占满。
+    """
     if time.time() - started > MAX_SECONDS:
         return 0, False
     try:
         entries = list(os.scandir(path))
     except OSError:
         return 0, False
-    state.scanned_dirs += 1
-    if state.scanned_dirs % 240 == 0:
+    with _LOCK:
+        state.scanned_dirs += 1
+        n_dirs = state.scanned_dirs
+    if n_dirs % 240 == 0:
         state.status = "正在统计：%s…" % (top or path)
         # 目录数没有可靠总量，用收敛曲线给一个「有在动」的进度
-        state.progress = min(0.95, 1 - 1.0 / (1.0 + state.scanned_dirs / 1500.0))
+        state.progress = min(0.95, 1 - 1.0 / (1.0 + n_dirs / 1500.0))
     total = 0
     has_big = False
+    futures = []
     for entry in entries:
         name = entry.name
         if name in PRUNE_NAMES:
@@ -1063,26 +1103,20 @@ def _walk(state, path: str, found, started: float, top: str,
         except OSError:
             continue
         if is_dir:
-            if hidden:
-                if name in COMPOSITE_HIDDEN:
-                    size = _add_composite_hidden(state, found, entry.path,
-                                                  COMPOSITE_HIDDEN[name]["appName"])
-                    total += size
-                    if size >= DIR_MIN_SIZE:
-                        has_big = True
+            if hidden or name.endswith(ATOMIC_SUFFIXES):
+                # 隐藏目录（只可能是主目录顶层，深层已在上面筛掉）与原子包目录：
+                # 不递归 walk，只做体积统计；主目录这一层可以并行
+                if pool is not None and depth == 0:
+                    futures.append(pool.submit(_walk_special_dir, state, found,
+                                               entry.path, name))
                     continue
-                size, approx = _dir_size(entry.path)
-                total += size
-                if size >= MIN_SIZE:
-                    _add_dir(state, found, entry.path, size, approx, "隐藏目录（占用）")
-                    has_big = True
+                sub_total, sub_big = _walk_special_dir(state, found, entry.path, name)
+                total += sub_total
+                has_big = has_big or sub_big
                 continue
-            if name.endswith(ATOMIC_SUFFIXES):
-                size, approx = _dir_size(entry.path)
-                total += size
-                if size >= MIN_SIZE:
-                    _add(state, found, entry.path, size, approx)
-                    has_big = True
+            if pool is not None and depth == 0:
+                futures.append(pool.submit(_walk, state, entry.path, found,
+                                           started, top, depth + 1))
                 continue
             sub_total, sub_big = _walk(state, entry.path, found, started, top,
                                        depth + 1)
@@ -1097,6 +1131,13 @@ def _walk(state, path: str, found, started: float, top: str,
             if size >= MIN_SIZE:
                 _add(state, found, entry.path, size, False)
                 has_big = True
+    for fut in futures:
+        try:
+            sub_total, sub_big = fut.result()
+        except Exception:      # noqa: BLE001 子任务异常不拖垮整轮扫描
+            continue
+        total += sub_total
+        has_big = has_big or sub_big
     if (not has_big and allow_aggregate and depth >= 2 and total >= DIR_MIN_SIZE):
         _add_dir(state, found, path, total, False)
         has_big = True
@@ -1119,7 +1160,10 @@ def run_large_scan(state: LargeState, quick: bool = False):
                 if os.path.isdir(root):
                     _walk(state, root, found, started, name)
         else:
-            _walk(state, HOME, found, started, "")
+            # 主目录顶层子目录并行 walk（os.scandir 是 I/O 型，4 路线程池）
+            with concurrent.futures.ThreadPoolExecutor(
+                    max_workers=WALK_WORKERS, thread_name_prefix="large-walk") as pool:
+                _walk(state, HOME, found, started, "", pool=pool)
         _apply_backup_verification(state, found)
         _apply_safe_clean_rules(state, found)
         found.sort(key=lambda x: -x["sizeBytes"])
